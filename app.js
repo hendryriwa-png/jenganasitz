@@ -56,6 +56,9 @@ let regDocData = {};
 let vendorUploadedImage = null;
 let vendorsExpanded = false;
 let categoriesOpen = false;
+let activeSupplier = null;
+let supplierReturnHash = null;
+let lastSupplierTrigger = null;
 const PRODUCT_PAGE_SIZE = 12;
 let productLimit = PRODUCT_PAGE_SIZE;
 let wishlist = [];
@@ -197,28 +200,44 @@ function showToast(message, type = 'info', duration = 4000) {
   }, duration);
 }
 
+function syncBodyScrollLock() {
+  const modalOpen = Boolean(document.querySelector('.modal-overlay.active'));
+  const wishlist = document.getElementById('wishlistOverlay');
+  const wishlistOpen = Boolean(wishlist && !wishlist.hidden);
+  document.body.style.overflow = modalOpen || wishlistOpen ? 'hidden' : '';
+}
+
 function openModal(id) {
   const modal = document.getElementById(id);
-  if (modal) {
-    modal.classList.add('active');
-    document.body.style.overflow = 'hidden';
-    if (id === 'authModal') resetAuthFlow();
-    if (id === 'locationModal') populateRegionSelects();
-  }
+  if (!modal) return;
+  const depth = [...document.querySelectorAll('.modal-overlay.active')].filter(item => item !== modal).length;
+  modal.style.zIndex = String(1000 + depth);
+  modal.classList.add('active');
+  syncBodyScrollLock();
+  if (id === 'authModal') resetAuthFlow();
+  if (id === 'locationModal') populateRegionSelects();
 }
 
 function closeModal(id) {
-  const modal = document.getElementById(id);
-  if (modal) {
-    modal.classList.remove('active');
-    document.body.style.overflow = '';
+  if (id === 'supplierModal') {
+    closeSupplierStorefront();
+    return;
   }
+  const modal = document.getElementById(id);
+  if (!modal) return;
+  modal.classList.remove('active');
+  modal.style.removeProperty('z-index');
+  syncBodyScrollLock();
 }
 
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') {
-    document.querySelectorAll('.modal-overlay.active').forEach(m => closeModal(m.id));
-  }
+  if (e.key !== 'Escape') return;
+  const active = [...document.querySelectorAll('.modal-overlay.active')];
+  if (!active.length) return;
+  const top = active.reduce((best, modal) =>
+    Number(getComputedStyle(modal).zIndex || 0) >= Number(getComputedStyle(best).zIndex || 0) ? modal : best
+  );
+  closeModal(top.id);
 });
 
 document.addEventListener('click', (e) => {
@@ -1211,7 +1230,7 @@ function openWishlist() {
   closeMobileMenu();
   renderWishlistDrawer();
   overlay.hidden = false;
-  document.body.style.overflow = 'hidden';
+  syncBodyScrollLock();
   requestAnimationFrame(() => {
     overlay.classList.add('is-open');
     overlay.querySelector('.modal-close')?.focus({preventScroll: true});
@@ -1222,8 +1241,11 @@ function closeWishlist() {
   const overlay = document.getElementById('wishlistOverlay');
   if (!overlay || overlay.hidden) return;
   overlay.classList.remove('is-open');
-  document.body.style.overflow = '';
-  setTimeout(() => { overlay.hidden = true; }, 220);
+  setTimeout(() => {
+    overlay.hidden = true;
+    syncBodyScrollLock();
+  }, 220);
+  syncBodyScrollLock();
   if (lastWishlistTrigger && typeof lastWishlistTrigger.focus === 'function') {
     lastWishlistTrigger.focus({preventScroll: true});
   }
@@ -1612,6 +1634,7 @@ function hydrateVendors() {
       : Number(vendor.rating || 0);
     return {
       ...vendor,
+      store_rating: Number.isFinite(Number(vendor.rating)) ? Number(vendor.rating) : null,
       product_count: vendorProducts.length || Number(vendor.product_count || 0),
       rating: average ? Number(average.toFixed(2)) : null
     };
@@ -1627,6 +1650,7 @@ function renderStorefront() {
   renderWishlistDrawer();
   renderRecentlyViewed();
   updateWishlistUI();
+  handleSupplierHash();
 }
 
 function setStatValue(id, value) {
@@ -1715,7 +1739,6 @@ function productImage(product) {
 function renderProducts() {
   const grid = document.getElementById('productsGrid');
   if (!grid) return;
-
   let filtered = [...allProducts];
   const query = activeFilters.search.toLowerCase();
   const minPrice = activeFilters.min === '' ? null : Number(activeFilters.min);
@@ -1781,15 +1804,28 @@ function renderProducts() {
   }
 
   const visibleProducts = filtered.slice(0, productLimit);
-  grid.innerHTML = visibleProducts.map(p => {
-    const rating = Number(p.rating || 0);
-    const reviews = Number(p.reviews || 0);
-    const stock = Number(p.stock || 0);
-    const verified = isProductVerified(p);
-    const saved = isWishlisted(p.id);
-    const stockClass = stock <= 0 ? 'is-out' : stock <= 10 ? 'is-low' : 'is-in';
-    const stockLabel = stock <= 0 ? 'Out of stock' : stock <= 10 ? `Only ${stock} left` : 'In stock';
-    return `
+  grid.innerHTML = visibleProducts.map(p => productCardHtml(p)).join('');
+
+  updateLoadMoreControls(visibleProducts.length, filtered.length);
+}
+
+function productCardHtml(p, options = {}) {
+  const rating = Number(p.rating || 0);
+  const reviews = Number(p.reviews || 0);
+  const stock = Number(p.stock || 0);
+  const verified = isProductVerified(p);
+  const saved = isWishlisted(p.id);
+  const stockClass = stock <= 0 ? 'is-out' : stock <= 10 ? 'is-low' : 'is-in';
+  const stockLabel = stock <= 0 ? 'Out of stock' : stock <= 10 ? `Only ${stock} left` : 'In stock';
+  const vendorIcon = '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 4.5 3h15L21 9"/><path d="M3 9v11h18V9"/><path d="M9 20v-6h6v6"/></svg>';
+  const vendorMarkup = options.lockVendor
+    ? `<span class="product-vendor is-static" title="${esc(p.vendor)}">${vendorIcon}${esc(p.vendor)}</span>`
+    : `<button type="button" class="product-vendor" data-vendor-name="${esc(p.vendor)}"
+            onclick="event.stopPropagation();viewVendorByName(this.dataset.vendorName)">
+            ${vendorIcon}
+            ${esc(p.vendor)}
+          </button>`;
+  return `
     <article class="product-card${stock <= 0 ? ' is-out-of-stock' : ''}" data-product-id="${esc(p.id)}" onclick="if (!event.target.closest('button, a')) viewProduct(this.dataset.productId)">
       <div class="product-media">
         <img src="${productImage(p)}" alt="${esc(p.name)}" loading="lazy" width="400" height="300"
@@ -1819,11 +1855,7 @@ function renderProducts() {
           <span class="product-unit">/${esc(p.unit || 'unit')}</span>
         </div>
         <div class="product-supplier-row">
-          <button type="button" class="product-vendor" data-vendor-name="${esc(p.vendor)}"
-            onclick="event.stopPropagation();viewVendorByName(this.dataset.vendorName)">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 4.5 3h15L21 9"/><path d="M3 9v11h18V9"/><path d="M9 20v-6h6v6"/></svg>
-            ${esc(p.vendor)}
-          </button>
+          ${vendorMarkup}
           <span class="verified-pill ${verified ? 'is-verified' : ''}">${verified ? '✓ Verified' : 'Supplier'}</span>
         </div>
         <div class="product-location-row">
@@ -1841,9 +1873,6 @@ function renderProducts() {
         </div>
       </div>
     </article>`;
-  }).join('');
-
-  updateLoadMoreControls(visibleProducts.length, filtered.length);
 }
 
 function updateLoadMoreControls(shown, total) {
@@ -1945,7 +1974,7 @@ function renderVendors() {
           <div class="stat"><span class="stat-value">✓</span><span class="stat-label">Verified</span></div>
         </div>
         <button class="btn btn-primary btn-sm btn-block" ${products === 0 ? 'disabled' : ''}
-          onclick="viewVendor('${esc(v.id)}')">${products === 0 ? 'No products yet' : 'View Products'}</button>
+          onclick="viewVendor('${esc(v.id)}')">${products === 0 ? 'No products yet' : 'Visit store'}</button>
       </article>`;
   }).join('');
 
@@ -2193,19 +2222,240 @@ function addProductFromDetail(productId) {
   closeModal('productModal');
 }
 
+const SUPPLIER_TYPE_LABELS = {
+  retail: 'Retail seller',
+  wholesale: 'Wholesaler',
+  agent: 'Agent / supplier',
+  manufacturing: 'Manufacturer',
+  company: 'Company'
+};
+
+function supplierTypeLabel(type) {
+  return SUPPLIER_TYPE_LABELS[String(type || '').toLowerCase()] || 'Supplier';
+}
+
+function supplierMemberSince(vendor) {
+  const joined = vendor?.joined_at ? new Date(vendor.joined_at) : null;
+  if (!joined || Number.isNaN(joined.getTime())) return 'New on JengaNasi';
+  return `Member since ${joined.toLocaleDateString('en-TZ', {month: 'short', year: 'numeric'})}`;
+}
+
+function findSupplier(name) {
+  const key = String(name || '').trim().toLowerCase();
+  if (!key) return null;
+  const vendor = allVendors.find(item => String(item.store_name || '').trim().toLowerCase() === key);
+  if (vendor) return vendor;
+  const products = allProducts.filter(product => String(product.vendor || '').trim().toLowerCase() === key);
+  if (!products.length) return null;
+  const ratings = products.map(product => Number(product.rating || 0)).filter(value => value > 0);
+  return {
+    id: `vendor-${key}`,
+    store_name: products[0].vendor,
+    region: products[0].vendorRegion || 'Tanzania',
+    verified: products.some(isProductVerified),
+    product_count: products.length,
+    store_rating: ratings.length ? ratings.reduce((sum, value) => sum + value, 0) / ratings.length : null,
+    rating: ratings.length ? ratings.reduce((sum, value) => sum + value, 0) / ratings.length : null,
+    reviews: products.reduce((sum, product) => sum + Number(product.reviews || 0), 0)
+  };
+}
+
+function supplierProducts(vendor) {
+  const key = String(vendor?.store_name || '').trim().toLowerCase();
+  return allProducts
+    .filter(product => String(product.vendor || '').trim().toLowerCase() === key)
+    .sort((a, b) =>
+      Number(b.rating || 0) - Number(a.rating || 0) ||
+      Number(b.reviews || 0) - Number(a.reviews || 0) ||
+      String(a.name || '').localeCompare(String(b.name || ''))
+    );
+}
+
+function supplierStoreUrl(name) {
+  return `${location.origin}${location.pathname}${location.search}#supplier=${encodeURIComponent(name)}`;
+}
+
+function openSupplierStorefront(name, options = {}) {
+  const vendor = findSupplier(name);
+  if (!vendor) {
+    showToast('This supplier is not available.', 'warning');
+    return;
+  }
+
+  const supplierHash = `#supplier=${encodeURIComponent(vendor.store_name)}`;
+  const onSupplierHash = location.hash.startsWith('#supplier=');
+  if (!options.fromHash && location.hash !== supplierHash) {
+    if (!onSupplierHash) supplierReturnHash = location.hash || '#products';
+    if (!supplierReturnHash) supplierReturnHash = '#products';
+    try { history.pushState(null, '', supplierHash); } catch { }
+  } else if (options.fromHash && !supplierReturnHash) {
+    supplierReturnHash = '#products';
+  }
+
+  activeSupplier = vendor;
+  lastSupplierTrigger = document.activeElement;
+  renderSupplierStorefront(vendor);
+  openModal('supplierModal');
+  requestAnimationFrame(() => {
+    document.querySelector('#supplierModal .modal-close')?.focus({preventScroll: true});
+  });
+}
+
+function closeSupplierStorefront(options = {}) {
+  const modal = document.getElementById('supplierModal');
+  if (!modal || !modal.classList.contains('active')) return;
+  modal.classList.remove('active');
+  modal.style.removeProperty('z-index');
+  activeSupplier = null;
+
+  if (!options.fromHash) {
+    const target = supplierReturnHash || '#products';
+    supplierReturnHash = null;
+    try { history.replaceState(null, '', target); } catch { }
+  }
+
+  syncBodyScrollLock();
+  if (lastSupplierTrigger && document.contains(lastSupplierTrigger)) {
+    lastSupplierTrigger.focus({preventScroll: true});
+  }
+  lastSupplierTrigger = null;
+}
+
+function handleSupplierHash() {
+  const match = location.hash.match(/^#supplier=(.+)$/);
+  if (match) {
+    let name = match[1];
+    try { name = decodeURIComponent(name); } catch { }
+    if (!activeSupplier || String(activeSupplier.store_name) !== name) {
+      openSupplierStorefront(name, {fromHash: true});
+    }
+    return;
+  }
+  if (activeSupplier) closeSupplierStorefront({fromHash: true});
+}
+
+function renderSupplierStorefront(vendor) {
+  const content = document.getElementById('supplierContent');
+  if (!content) return;
+
+  const products = supplierProducts(vendor);
+  const verified = vendor.verified !== false;
+  const photo = safeUrl(vendor.photo);
+  const hasStoreRating = vendor.store_rating !== null && vendor.store_rating !== undefined;
+  const rating = hasStoreRating ? Number(vendor.store_rating) : Number(vendor.rating || 0);
+  const hasStoreReviews = vendor.reviews !== null && vendor.reviews !== undefined;
+  const reviews = hasStoreReviews
+    ? Number(vendor.reviews)
+    : products.reduce((sum, product) => sum + Number(product.reviews || 0), 0);
+  const productCount = products.length;
+  const type = supplierTypeLabel(vendor.vendor_type);
+  const memberSince = supplierMemberSince(vendor);
+  const avatar = photo
+    ? `<img src="${esc(photo)}" alt="${esc(vendor.store_name)}" width="78" height="78" loading="lazy">`
+    : `<span aria-hidden="true">${esc(initialsFor(vendor.store_name))}</span>`;
+  const cards = products.length
+    ? products.map(product => productCardHtml(product, {lockVendor: true})).join('')
+    : `<div class="empty-state supplier-empty">
+        <div class="empty-state-icon">🏗️</div>
+        <h3>No products listed yet</h3>
+        <p>This supplier is preparing their catalogue. Check back soon or browse other verified suppliers.</p>
+      </div>`;
+
+  content.innerHTML = `
+    <div class="supplier-hero">
+      <div class="supplier-banner" aria-hidden="true"></div>
+      <div class="supplier-hero-body">
+        <div class="supplier-avatar">${avatar}</div>
+        <div class="supplier-identity">
+          <div class="supplier-name-row">
+            <h2 id="supplierName">${esc(vendor.store_name)}</h2>
+            <span class="verified-pill ${verified ? 'is-verified' : ''}">${verified ? '✓ Verified supplier' : 'Supplier'}</span>
+          </div>
+          <p class="supplier-meta">
+            <span class="supplier-type">${esc(type)}</span>
+            <span aria-hidden="true">·</span>
+            <span>📍 ${esc(vendor.region || 'Tanzania')}</span>
+            <span aria-hidden="true">·</span>
+            <span>${esc(memberSince)}</span>
+          </p>
+        </div>
+        <button type="button" class="btn btn-outline btn-sm supplier-share" onclick="shareSupplierStorefront()"
+          aria-label="Share ${esc(vendor.store_name)} storefront">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+          Share store
+        </button>
+      </div>
+      <dl class="supplier-stats">
+        <div class="supplier-stat"><dt>Rating</dt><dd>${rating > 0 ? `★ ${rating.toFixed(1)}` : 'New'}</dd></div>
+        <div class="supplier-stat"><dt>Reviews</dt><dd>${reviews.toLocaleString('en-TZ')}</dd></div>
+        <div class="supplier-stat"><dt>Products</dt><dd>${productCount}</dd></div>
+      </dl>
+    </div>
+    <div class="supplier-products-wrap">
+      <div class="supplier-products-head">
+        <div>
+          <h3>Products from this supplier</h3>
+          <p>${productCount} material${productCount === 1 ? '' : 's'} ready to order · Compare prices and stock before you buy.</p>
+        </div>
+        ${products.length ? '<button type="button" class="btn btn-ghost btn-sm" onclick="shopAllSupplierProducts()">Shop all products</button>' : ''}
+      </div>
+      <div class="supplier-products-grid">${cards}</div>
+      <p class="supplier-note">JengaNasi verifies supplier details before stores go live. Delivery and final pricing are arranged directly with the supplier after checkout.</p>
+    </div>`;
+}
+
+async function shareSupplierStorefront() {
+  if (!activeSupplier) return;
+  const name = activeSupplier.store_name;
+  const url = supplierStoreUrl(name);
+  const shareData = {
+    title: `${name} on JengaNasi`,
+    text: `Shop construction materials from ${name} on JengaNasi.`,
+    url
+  };
+
+  if (typeof navigator.share === 'function') {
+    try {
+      await navigator.share(shareData);
+      showToast('Store link shared', 'success');
+      return;
+    } catch (error) {
+      if (error && error.name === 'AbortError') return;
+    }
+  }
+
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(url);
+      showToast('Store link copied to clipboard', 'success');
+      return;
+    }
+  } catch { }
+
+  showToast(`Copy this store link: ${url}`, 'info', 8000);
+}
+
+function shopAllSupplierProducts() {
+  if (!activeSupplier) return;
+  const name = activeSupplier.store_name;
+  closeSupplierStorefront({fromHash: true});
+  supplierReturnHash = null;
+  setProductFilters({vendor: name});
+}
+
 function viewVendor(vendorId) {
-  const vendor = allVendors.find(v => String(v.id) === String(vendorId));
+  const vendor = allVendors.find(item => String(item.id) === String(vendorId));
   if (!vendor) {
     showToast('This vendor is not available.', 'warning');
     return;
   }
-  viewVendorByName(vendor.store_name);
+  openSupplierStorefront(vendor.store_name);
 }
 
 function viewVendorByName(vendorName) {
   if (!vendorName) return;
   closeModal('productModal');
-  setProductFilters({vendor: vendorName});
+  openSupplierStorefront(vendorName);
 }
 
 function scrollToProducts() {
@@ -2623,7 +2873,10 @@ document.addEventListener('DOMContentLoaded', () => {
   loadProducts();
   populateRegionSelects();
 
-  window.addEventListener('hashchange', applyProductFilters);
+  window.addEventListener('hashchange', () => {
+    applyProductFilters();
+    handleSupplierHash();
+  });
 
   document.getElementById('locationBtn')?.addEventListener('click', () => openModal('locationModal'));
 
