@@ -15,6 +15,11 @@
     loaded: false
   };
 
+  // The optional server endpoint needs a service key in the deployment. When
+  // it is absent, remember that for this session so moderation actions go
+  // straight to the database instead of logging a failed request each time.
+  let adminEndpointAvailable = null;
+
   JN.boot({ role: 'admin', onReady: init });
 
   async function init() {
@@ -756,7 +761,7 @@
       token = '';
     }
 
-    if (token) {
+    if (token && adminEndpointAvailable !== false) {
       try {
         const response = await fetch('/api/admin', {
           method: 'POST',
@@ -767,6 +772,7 @@
           body: JSON.stringify(Object.assign({ action, id }, payload || {}))
         });
         if (response.ok) {
+          adminEndpointAvailable = true;
           const text = await response.text();
           try {
             const body = text ? JSON.parse(text) : null;
@@ -774,7 +780,9 @@
           } catch (parseError) {
             // Not a JSON API response (for example a static rewrite).
           }
-        } else if (![404, 503].includes(response.status)) {
+        } else if ([404, 503].includes(response.status)) {
+          adminEndpointAvailable = false;
+        } else {
           let message = 'The change could not be saved.';
           try {
             const body = await response.json();
@@ -786,6 +794,7 @@
         }
       } catch (error) {
         if (!(error instanceof TypeError)) throw error;
+        adminEndpointAvailable = false;
       }
     }
 
