@@ -3277,3 +3277,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const recentSection = document.getElementById('recently-viewed');
   if (recentSection) recentSection.hidden = true;
 });
+
+// ============ PWA ============
+// The service worker only handles same-origin static assets and a branded
+// offline fallback; live catalogue and account data always use the network.
+function registerJengaNasiServiceWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'https:' && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) return;
+  navigator.serviceWorker.register('/sw.js', {scope: '/', updateViaCache: 'none'})
+    .catch(error => console.warn('Service worker registration failed:', error.message));
+}
+
+if (document.readyState === 'complete') {
+  registerJengaNasiServiceWorker();
+} else {
+  window.addEventListener('load', registerJengaNasiServiceWorker);
+}
