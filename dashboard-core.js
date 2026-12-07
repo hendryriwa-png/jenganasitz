@@ -319,9 +319,33 @@
       const token = session && session.access_token;
 
       if (userId) {
-        // 1. The server endpoint is preferred when it is configured: the
-        //    service key stays on the server and the upload is validated.
-        if (token && uploadAvailability.server !== false) {
+        // 1. Direct Supabase Storage is preferred. The bucket is public for
+        //    reads, and the policies scope writes to the user's own folder.
+        if (uploadAvailability.storage !== false) {
+          try {
+            const path = `${userId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 9)}.jpg`;
+            const { error } = await client.storage
+              .from('site-media')
+              .upload(path, dataUrlToBlob(compressed.dataUrl), {
+                contentType: 'image/jpeg',
+                cacheControl: '31536000',
+                upsert: false
+              });
+            if (error) throw error;
+            const { data } = client.storage.from('site-media').getPublicUrl(path);
+            if (!data || !data.publicUrl) throw new Error('The image URL could not be created.');
+            publicUrl = data.publicUrl;
+            storagePath = path;
+            stored = true;
+            uploadAvailability.storage = true;
+          } catch (error) {
+            markUploadUnavailable('storage');
+          }
+        }
+
+        // 2. The server endpoint is the fallback when Storage policies are
+        //    not available yet. The service key stays on the server.
+        if (!stored && token && uploadAvailability.server !== false) {
           try {
             const response = await fetch('/api/upload', {
               method: 'POST',
@@ -357,30 +381,6 @@
           } catch (error) {
             if (error && error.uploadRejected) throw error;
             markUploadUnavailable('server');
-          }
-        }
-
-        // 2. Direct Supabase Storage works whenever the bucket policies are
-        //    applied. It avoids sending the image through Vercel at all.
-        if (!stored && uploadAvailability.storage !== false) {
-          try {
-            const path = `${userId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 9)}.jpg`;
-            const { error } = await client.storage
-              .from('site-media')
-              .upload(path, dataUrlToBlob(compressed.dataUrl), {
-                contentType: 'image/jpeg',
-                cacheControl: '31536000',
-                upsert: false
-              });
-            if (error) throw error;
-            const { data } = client.storage.from('site-media').getPublicUrl(path);
-            if (!data || !data.publicUrl) throw new Error('The image URL could not be created.');
-            publicUrl = data.publicUrl;
-            storagePath = path;
-            stored = true;
-            uploadAvailability.storage = true;
-          } catch (error) {
-            markUploadUnavailable('storage');
           }
         }
       }

@@ -43,6 +43,68 @@ REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
 
 -- ------------------------------------------------------------
+-- Legacy composite primary key repair (products, orders)
+--
+-- These tables were originally keyed by every column, so image data
+-- and order JSON became part of the btree key. Large real-world
+-- values then fail with "index row requires ... maximum size is
+-- 8191". Every id is a unique UUID, so id becomes the key.
+-- ------------------------------------------------------------
+DO $$
+DECLARE
+  pk_name text;
+  pk_cols text[];
+BEGIN
+  SELECT tc.constraint_name,
+         array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position)
+    INTO pk_name, pk_cols
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.key_column_usage kcu
+      ON kcu.constraint_name = tc.constraint_name
+     AND kcu.constraint_schema = tc.constraint_schema
+     AND kcu.table_name = tc.table_name
+   WHERE tc.table_schema = 'public'
+     AND tc.table_name = 'products'
+     AND tc.constraint_type = 'PRIMARY KEY'
+   GROUP BY tc.constraint_name;
+
+  IF pk_name IS NOT NULL AND pk_cols <> ARRAY['id'] THEN
+    EXECUTE format('ALTER TABLE public.products DROP CONSTRAINT %I', pk_name);
+    pk_name := NULL;
+  END IF;
+  IF pk_name IS NULL THEN
+    ALTER TABLE public.products ADD CONSTRAINT products_pkey PRIMARY KEY (id);
+  END IF;
+END $$;
+
+DO $$
+DECLARE
+  pk_name text;
+  pk_cols text[];
+BEGIN
+  SELECT tc.constraint_name,
+         array_agg(kcu.column_name::text ORDER BY kcu.ordinal_position)
+    INTO pk_name, pk_cols
+    FROM information_schema.table_constraints tc
+    JOIN information_schema.key_column_usage kcu
+      ON kcu.constraint_name = tc.constraint_name
+     AND kcu.constraint_schema = tc.constraint_schema
+     AND kcu.table_name = tc.table_name
+   WHERE tc.table_schema = 'public'
+     AND tc.table_name = 'orders'
+     AND tc.constraint_type = 'PRIMARY KEY'
+   GROUP BY tc.constraint_name;
+
+  IF pk_name IS NOT NULL AND pk_cols <> ARRAY['id'] THEN
+    EXECUTE format('ALTER TABLE public.orders DROP CONSTRAINT %I', pk_name);
+    pk_name := NULL;
+  END IF;
+  IF pk_name IS NULL THEN
+    ALTER TABLE public.orders ADD CONSTRAINT orders_pkey PRIMARY KEY (id);
+  END IF;
+END $$;
+
+-- ------------------------------------------------------------
 -- Admin moderation policies
 -- ------------------------------------------------------------
 DROP POLICY IF EXISTS "Admins can update vendors" ON public.vendors;

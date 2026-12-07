@@ -1,7 +1,7 @@
 /* JengaNasi service worker — network-first with an offline fallback.
    Live prices and stock always come from the network; the cache only keeps
    static assets and the offline page so the app never shows a browser error. */
-const VERSION = '2026-12-07-3';
+const VERSION = '2026-12-07-4';
 const SHELL_CACHE = `jenganasi-shell-${VERSION}`;
 const RUNTIME_CACHE = `jenganasi-runtime-${VERSION}`;
 const OFFLINE_URL = '/offline.html';
