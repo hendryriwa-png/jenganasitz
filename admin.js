@@ -15,9 +15,11 @@
     loaded: false
   };
 
-  // The optional server endpoint needs a service key in the deployment. When
-  // it is absent, remember that for this session so moderation actions go
-  // straight to the database instead of logging a failed request each time.
+  // The optional server endpoint needs SUPABASE_SERVICE_ROLE_KEY in the
+  // deployment. The database policies are authoritative, so the web app uses
+  // them directly. Set this to true if the server endpoint is configured and
+  // you want its extra audit trail.
+  const ADMIN_API_ENABLED = false;
   let adminEndpointAvailable = null;
 
   JN.boot({ role: 'admin', onReady: init });
@@ -761,7 +763,7 @@
       token = '';
     }
 
-    if (token && adminEndpointAvailable !== false) {
+    if (ADMIN_API_ENABLED && token && adminEndpointAvailable !== false) {
       try {
         const response = await fetch('/api/admin', {
           method: 'POST',
