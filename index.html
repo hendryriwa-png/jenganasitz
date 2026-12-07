@@ -139,6 +139,7 @@
           <a href="#products" class="nav-link" onclick="clearProductFilters(event)">Shop Materials</a>
           <a href="#categories" class="nav-link" onclick="openCategoriesSection(event)">Categories</a>
           <a href="#vendors" class="nav-link">Find Suppliers</a>
+          <a href="#calculator" class="nav-link">Build Calculator</a>
           <a href="#about" class="nav-link">How It Works</a>
 
           <div class="nav-links-mobile">
@@ -237,6 +238,10 @@
             <p class="section-subtitle" id="productsSubtitle" aria-live="polite">Compare prices from verified suppliers across Tanzania</p>
           </div>
           <div class="section-actions">
+            <a href="#calculator" class="btn btn-outline btn-sm calc-jump">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11"/><line x1="12" y1="11" x2="12" y2="11"/><line x1="16" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="8" y2="15"/><line x1="12" y1="15" x2="12" y2="15"/><line x1="16" y1="15" x2="16" y2="15"/><line x1="8" y1="19" x2="12" y2="19"/></svg>
+              Build calculator
+            </a>
             <a href="#products" class="btn btn-ghost" id="clearAllFilters" onclick="clearProductFilters(event)" hidden>Clear all</a>
           </div>
         </header>
@@ -363,6 +368,133 @@
       </div>
     </section>
 
+    <section class="calculator-section" id="calculator" aria-labelledby="calculator-title">
+      <div class="container">
+        <header class="section-header calc-header">
+          <div class="section-header-content">
+            <p class="section-kicker">Plan with confidence</p>
+            <h2 id="calculator-title" class="section-title">Build Materials Calculator</h2>
+            <p class="section-subtitle">Estimate cement, sand, aggregate, steel, and blocks — then shop the materials from verified suppliers.</p>
+          </div>
+          <div class="section-actions">
+            <span class="calc-live-badge"><span class="calc-live-dot" aria-hidden="true"></span>Live marketplace rates</span>
+          </div>
+        </header>
+
+        <div class="calc-layout">
+          <form class="calc-form" id="calculatorForm" novalidate>
+            <fieldset class="calc-project">
+              <legend>What are you building?</legend>
+              <div class="calc-tabs" role="group" aria-label="Project type">
+                <button type="button" class="calc-tab is-active" data-calc-project="slab" aria-pressed="true">Concrete slab</button>
+                <button type="button" class="calc-tab" data-calc-project="wall" aria-pressed="false">Block wall</button>
+                <button type="button" class="calc-tab" data-calc-project="plaster" aria-pressed="false">Plaster</button>
+              </div>
+            </fieldset>
+
+            <div class="calc-fields" data-calc-fields="slab">
+              <div class="calc-field-row">
+                <div class="calc-field">
+                  <label for="calcSlabLength">Length</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcSlabLength" inputmode="decimal" min="0.5" max="200" step="0.1" value="6" required><span class="calc-unit">m</span></div>
+                </div>
+                <div class="calc-field">
+                  <label for="calcSlabWidth">Width</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcSlabWidth" inputmode="decimal" min="0.5" max="200" step="0.1" value="4" required><span class="calc-unit">m</span></div>
+                </div>
+              </div>
+              <div class="calc-field-row">
+                <div class="calc-field">
+                  <label for="calcSlabThickness">Thickness</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcSlabThickness" inputmode="decimal" min="5" max="100" step="1" value="15" required><span class="calc-unit">cm</span></div>
+                </div>
+                <div class="calc-field">
+                  <label for="calcSlabMix">Concrete mix</label>
+                  <select id="calcSlabMix">
+                    <option value="1:2:4">C20 · 1:2:4</option>
+                    <option value="1:1.5:3">C25 · 1:1.5:3</option>
+                  </select>
+                </div>
+              </div>
+              <div class="calc-options">
+                <label class="calc-check" for="calcSlabSteel"><input type="checkbox" id="calcSlabSteel" checked><span>Include reinforcement steel (80 kg/m³)</span></label>
+              </div>
+            </div>
+
+            <div class="calc-fields" data-calc-fields="wall" hidden>
+              <div class="calc-field-row">
+                <div class="calc-field">
+                  <label for="calcWallLength">Wall length</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcWallLength" inputmode="decimal" min="0.5" max="200" step="0.1" value="10" required><span class="calc-unit">m</span></div>
+                </div>
+                <div class="calc-field">
+                  <label for="calcWallHeight">Wall height</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcWallHeight" inputmode="decimal" min="0.5" max="20" step="0.1" value="3" required><span class="calc-unit">m</span></div>
+                </div>
+              </div>
+              <div class="calc-field-row">
+                <div class="calc-field calc-field-wide">
+                  <label for="calcWallBlock">Block size</label>
+                  <select id="calcWallBlock">
+                    <option value="400x200x200">6 inch · 400 × 200 × 200mm</option>
+                    <option value="400x200x150">4 inch · 400 × 200 × 150mm</option>
+                  </select>
+                </div>
+              </div>
+              <div class="calc-options">
+                <label class="calc-check" for="calcWallPlaster"><input type="checkbox" id="calcWallPlaster" checked><span>Plaster both sides (15mm)</span></label>
+              </div>
+            </div>
+
+            <div class="calc-fields" data-calc-fields="plaster" hidden>
+              <div class="calc-field-row">
+                <div class="calc-field">
+                  <label for="calcPlasterArea">Plaster area</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcPlasterArea" inputmode="decimal" min="1" max="10000" step="1" value="40" required><span class="calc-unit">m²</span></div>
+                </div>
+                <div class="calc-field">
+                  <label for="calcPlasterThickness">Thickness</label>
+                  <div class="calc-input-wrap"><input type="number" id="calcPlasterThickness" inputmode="decimal" min="5" max="50" step="1" value="15" required><span class="calc-unit">mm</span></div>
+                </div>
+              </div>
+              <div class="calc-field-row">
+                <div class="calc-field calc-field-wide">
+                  <label for="calcPlasterMix">Plaster mix</label>
+                  <select id="calcPlasterMix">
+                    <option value="1:4">1:4 · strong</option>
+                    <option value="1:6">1:6 · finish coat</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div class="calc-waste-row">
+              <label for="calcWaste">Waste allowance</label>
+              <select id="calcWaste">
+                <option value="0">0%</option>
+                <option value="5" selected>5%</option>
+                <option value="10">10%</option>
+              </select>
+            </div>
+
+            <button type="submit" class="btn btn-primary btn-lg btn-block">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11"/><line x1="12" y1="11" x2="12" y2="11"/><line x1="16" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="8" y2="15"/><line x1="12" y1="15" x2="12" y2="15"/><line x1="16" y1="15" x2="16" y2="15"/><line x1="8" y1="19" x2="12" y2="19"/></svg>
+              Calculate estimate
+            </button>
+            <p class="calc-form-note">Standard mix ratios. Confirm final quantities with your site engineer before ordering.</p>
+          </form>
+
+          <div class="calc-result" id="calcResult" aria-live="polite" aria-atomic="true">
+            <div class="calc-result-empty">
+              <span class="calc-result-empty-icon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11"/><line x1="12" y1="11" x2="12" y2="11"/><line x1="16" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="8" y2="15"/><line x1="12" y1="15" x2="12" y2="15"/><line x1="16" y1="15" x2="16" y2="15"/><line x1="8" y1="19" x2="12" y2="19"/></svg></span>
+              <h3>Your estimate appears here</h3>
+              <p>Choose a project type and enter your dimensions to see material quantities and live costs.</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="cta-section" aria-labelledby="cta-title">
       <div class="container">
         <div class="cta-card">
@@ -401,6 +533,7 @@
               <li><a href="#products" onclick="clearProductFilters(event)">Products</a></li>
               <li><a href="#vendors">Vendors</a></li>
               <li><a href="#categories">Categories</a></li>
+              <li><a href="#calculator">Build Calculator</a></li>
               <li><a href="#" onclick="event.preventDefault();openVendorRegistration()">Become a Vendor</a></li>
             </ul>
           </div>
