@@ -262,7 +262,7 @@
   const INLINE_FALLBACK = {
     avatars: { width: 128, quality: 0.42, chars: 2200 },
     products: { width: 192, quality: 0.45, chars: 2200 },
-    stores: { width: 160, quality: 0.45, chars: 2200 },
+    stores: { width: 192, quality: 0.6, chars: 14000 },
     site: { width: 192, quality: 0.45, chars: 2200 },
     media: { width: 160, quality: 0.45, chars: 2200 }
   };

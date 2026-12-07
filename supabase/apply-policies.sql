@@ -196,3 +196,16 @@ CREATE POLICY "Users can delete their own site media"
       OR public.is_admin()
     )
   );
+
+-- ------------------------------------------------------------
+-- Replica identity for tables with realtime publishes
+--
+-- The original tables were created without a replica identity.
+-- Deleting a row (for example after removing a vendor account)
+-- then fails with "cannot delete from table ... because it does
+-- not have a replica identity and publishes deletes".
+-- ------------------------------------------------------------
+ALTER TABLE public.vendors REPLICA IDENTITY FULL;
+ALTER TABLE public.customers REPLICA IDENTITY FULL;
+ALTER TABLE public.products REPLICA IDENTITY FULL;
+ALTER TABLE public.orders REPLICA IDENTITY FULL;
