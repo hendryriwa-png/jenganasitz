@@ -668,9 +668,9 @@
           maxHeight: 1200,
           quality: 0.76,
           maxChars: 220000,
-          fallbackMaxWidth: 720,
-          fallbackQuality: 0.68,
-          fallbackMaxChars: 150000
+          fallbackMaxWidth: 192,
+          fallbackQuality: 0.45,
+          fallbackMaxChars: 2200
         });
         image = uploaded.url;
       }
@@ -894,9 +894,9 @@
           maxHeight: 1000,
           quality: 0.76,
           maxChars: 180000,
-          fallbackMaxWidth: 640,
-          fallbackQuality: 0.68,
-          fallbackMaxChars: 120000
+          fallbackMaxWidth: 160,
+          fallbackQuality: 0.45,
+          fallbackMaxChars: 2200
         });
         photo = uploaded.url;
       }

@@ -500,9 +500,9 @@
           maxWidth: 512,
           maxHeight: 512,
           quality: 0.8,
-          fallbackMaxWidth: 160,
-          fallbackQuality: 0.62,
-          fallbackMaxChars: 6000
+          fallbackMaxWidth: 128,
+          fallbackQuality: 0.42,
+          fallbackMaxChars: 2200
         });
         avatar = uploaded.url;
       } else if (state.avatarRemoved) {

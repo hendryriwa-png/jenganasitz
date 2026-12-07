@@ -232,6 +232,20 @@
         targetHeight = Math.max(48, Math.round(targetHeight * 0.78));
       }
 
+      // Guarantee the inline ceiling even for very detailed photos: some
+      // catalogue tables still index the image column, so an oversized
+      // fallback would fail the whole save.
+      if (dataUrl.length > settings.maxChars) {
+        targetWidth = 48;
+        targetHeight = 48;
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, targetWidth, targetHeight);
+        context.drawImage(source, 0, 0, targetWidth, targetHeight);
+        dataUrl = canvas.toDataURL('image/jpeg', 0.32);
+      }
+
       return {
         dataUrl,
         width: targetWidth,
@@ -246,11 +260,11 @@
 
   const UPLOAD_RETRY_MS = 5 * 60 * 1000;
   const INLINE_FALLBACK = {
-    avatars: { width: 160, quality: 0.62, chars: 6000 },
-    products: { width: 720, quality: 0.68, chars: 150000 },
-    stores: { width: 640, quality: 0.68, chars: 120000 },
-    site: { width: 960, quality: 0.7, chars: 160000 },
-    media: { width: 720, quality: 0.68, chars: 120000 }
+    avatars: { width: 128, quality: 0.42, chars: 2200 },
+    products: { width: 192, quality: 0.45, chars: 2200 },
+    stores: { width: 160, quality: 0.45, chars: 2200 },
+    site: { width: 192, quality: 0.45, chars: 2200 },
+    media: { width: 160, quality: 0.45, chars: 2200 }
   };
   const uploadAvailability = { server: null, storage: null, retryAt: 0 };
 
