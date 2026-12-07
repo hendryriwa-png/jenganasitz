@@ -145,7 +145,41 @@
     return new Blob([bytes], { type: mime });
   }
 
-  function compressImage(file, options) {
+  function readFileAsDataUrl(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('This image could not be read. Try another file.'));
+      reader.readAsDataURL(file);
+    });
+  }
+
+  function loadImageElement(source) {
+    return new Promise((resolve, reject) => {
+      const image = new Image();
+      image.decoding = 'async';
+      image.onload = () => resolve(image);
+      image.onerror = () => reject(new Error('This image could not be read. Try another file.'));
+      image.src = source;
+    });
+  }
+
+  // Decode without URL.createObjectURL so uploads keep working even when a
+  // content-security policy (or an old cached one) blocks blob: images.
+  async function decodeImage(file) {
+    if (typeof createImageBitmap === 'function') {
+      try {
+        return await createImageBitmap(file);
+      } catch (error) {
+        // Fall through to the data URL reader.
+      }
+    }
+    const dataUrl = await readFileAsDataUrl(file);
+    if (!dataUrl) throw new Error('This image could not be read. Try another file.');
+    return loadImageElement(dataUrl);
+  }
+
+  async function compressImage(file, options) {
     const settings = Object.assign({
       maxWidth: 1200,
       maxHeight: 1200,
@@ -154,73 +188,60 @@
       maxChars: 480000
     }, options || {});
 
-    return new Promise((resolve, reject) => {
-      if (!file || !/^image\//i.test(String(file.type || ''))) {
-        reject(new Error('Choose an image file (JPG, PNG, WebP, or GIF).'));
-        return;
-      }
-      if (file.size > settings.maxBytes) {
-        reject(new Error('That image is too large. Choose a file under 15 MB.'));
-        return;
-      }
+    if (!file || !/^image\//i.test(String(file.type || ''))) {
+      throw new Error('Choose an image file (JPG, PNG, WebP, or GIF).');
+    }
+    if (file.size > settings.maxBytes) {
+      throw new Error('That image is too large. Choose a file under 15 MB.');
+    }
 
-      const objectUrl = URL.createObjectURL(file);
-      const image = new Image();
-      image.onload = () => {
-        URL.revokeObjectURL(objectUrl);
-        try {
-          const width = image.naturalWidth || image.width;
-          const height = image.naturalHeight || image.height;
-          if (!width || !height) throw new Error('This image could not be read.');
+    const source = await decodeImage(file);
+    try {
+      const width = source.naturalWidth || source.width;
+      const height = source.naturalHeight || source.height;
+      if (!width || !height) throw new Error('This image could not be read.');
 
-          let targetWidth = Math.max(1, Math.round(width * Math.min(1, settings.maxWidth / width, settings.maxHeight / height)));
-          let targetHeight = Math.max(1, Math.round(height * Math.min(1, settings.maxWidth / width, settings.maxHeight / height)));
-          const canvas = document.createElement('canvas');
-          const context = canvas.getContext('2d');
-          if (!context) throw new Error('Image processing is not available in this browser.');
+      let targetWidth = Math.max(1, Math.round(width * Math.min(1, settings.maxWidth / width, settings.maxHeight / height)));
+      let targetHeight = Math.max(1, Math.round(height * Math.min(1, settings.maxWidth / width, settings.maxHeight / height)));
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      if (!context) throw new Error('Image processing is not available in this browser.');
 
-          let dataUrl = '';
-          let quality = settings.quality;
+      let dataUrl = '';
+      let quality = settings.quality;
 
-          // Shrink dimensions as well as quality when a tight size cap is
-          // requested (for example the inline avatar fallback).
-          for (let attempt = 0; attempt < 8; attempt += 1) {
-            canvas.width = targetWidth;
-            canvas.height = targetHeight;
-            context.fillStyle = '#ffffff';
-            context.fillRect(0, 0, targetWidth, targetHeight);
-            context.imageSmoothingEnabled = true;
-            context.imageSmoothingQuality = 'high';
-            context.drawImage(image, 0, 0, targetWidth, targetHeight);
+      // Shrink dimensions as well as quality when a tight size cap is
+      // requested (for example the inline avatar fallback).
+      for (let attempt = 0; attempt < 8; attempt += 1) {
+        canvas.width = targetWidth;
+        canvas.height = targetHeight;
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, targetWidth, targetHeight);
+        context.imageSmoothingEnabled = true;
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(source, 0, 0, targetWidth, targetHeight);
 
-            quality = settings.quality;
-            dataUrl = canvas.toDataURL('image/jpeg', quality);
-            while (dataUrl.length > settings.maxChars && quality > 0.5) {
-              quality -= 0.08;
-              dataUrl = canvas.toDataURL('image/jpeg', quality);
-            }
-            if (dataUrl.length <= settings.maxChars || targetWidth <= 48 || targetHeight <= 48) break;
-            targetWidth = Math.max(48, Math.round(targetWidth * 0.78));
-            targetHeight = Math.max(48, Math.round(targetHeight * 0.78));
-          }
-
-          resolve({
-            dataUrl,
-            width: targetWidth,
-            height: targetHeight,
-            bytes: Math.round(Math.max(0, dataUrl.length - 23) * 0.75),
-            name: file.name || 'image.jpg'
-          });
-        } catch (error) {
-          reject(error);
+        quality = settings.quality;
+        dataUrl = canvas.toDataURL('image/jpeg', quality);
+        while (dataUrl.length > settings.maxChars && quality > 0.5) {
+          quality -= 0.08;
+          dataUrl = canvas.toDataURL('image/jpeg', quality);
         }
+        if (dataUrl.length <= settings.maxChars || targetWidth <= 48 || targetHeight <= 48) break;
+        targetWidth = Math.max(48, Math.round(targetWidth * 0.78));
+        targetHeight = Math.max(48, Math.round(targetHeight * 0.78));
+      }
+
+      return {
+        dataUrl,
+        width: targetWidth,
+        height: targetHeight,
+        bytes: Math.round(Math.max(0, dataUrl.length - 23) * 0.75),
+        name: file.name || 'image.jpg'
       };
-      image.onerror = () => {
-        URL.revokeObjectURL(objectUrl);
-        reject(new Error('This image could not be read. Try another file.'));
-      };
-      image.src = objectUrl;
-    });
+    } finally {
+      if (source && typeof source.close === 'function') source.close();
+    }
   }
 
   const UPLOAD_RETRY_MS = 5 * 60 * 1000;
