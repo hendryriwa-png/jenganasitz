@@ -49,7 +49,7 @@ let cart = [];
 let allProducts = [];
 let allVendors = [];
 let currentSort = 'featured';
-let activeFilters = {search: '', category: '', vendor: ''};
+let activeFilters = {search: '', category: '', vendor: '', location: '', min: '', max: '', verified: false};
 let demoMode = false;
 let supabaseAvailable = true;
 let regDocData = {};
@@ -58,6 +58,11 @@ let vendorsExpanded = false;
 let categoriesOpen = false;
 const PRODUCT_PAGE_SIZE = 12;
 let productLimit = PRODUCT_PAGE_SIZE;
+let wishlist = [];
+let recentlyViewed = [];
+let lastWishlistTrigger = null;
+const WISHLIST_KEY = 'jenganasi_wishlist';
+const RECENT_KEY = 'jenganasi_recent';
 
 // ============ UTILITY FUNCTIONS ============
 function formatPrice(amount) {
@@ -432,8 +437,8 @@ function updateAuthUI() {
     if (mobileVendorBtn) mobileVendorBtn.style.display = 'none';
     if (mobileSignOutBtn) mobileSignOutBtn.style.display = 'flex';
   } else {
-    if (authBtn) authBtn.style.display = 'flex';
-    if (vendorBtn) vendorBtn.style.display = 'flex';
+    if (authBtn) authBtn.style.removeProperty('display');
+    if (vendorBtn) vendorBtn.style.removeProperty('display');
     if (userMenu) userMenu.style.display = 'none';
     if (footerDashboardItem) footerDashboardItem.hidden = true;
     if (mobileAuthBtn) {
@@ -713,11 +718,17 @@ function saveLocation() {
     return;
   }
   currentLocation = region;
-  document.getElementById('location-text').textContent = region;
-  document.getElementById('mobileLocationName').textContent = region;
+  try { localStorage.setItem(LOCATION_KEY, region); } catch { }
+  const headerLocation = document.getElementById('location-text');
+  if (headerLocation) headerLocation.textContent = region;
+  const mobileLocation = document.getElementById('mobileLocationName');
+  if (mobileLocation) mobileLocation.textContent = region;
+  const filterLocation = document.getElementById('filterLocation');
+  if (filterLocation) filterLocation.value = region;
   closeModal('locationModal');
-  showToast('Location set to ' + region, 'success');
-  loadProducts();
+  activeFilters = {...activeFilters, location: region};
+  setProductFilters(activeFilters, {scroll: false});
+  showToast(`Delivery location set to ${region}. Showing suppliers there.`, 'success');
 }
 
 // ============ CART ============
@@ -766,6 +777,8 @@ function updateCartUI() {
   const total = cart.reduce((sum, item) => sum + item.price * item.quantity, 0);
   const countEl = document.getElementById('cartCount');
   countEl.textContent = count;
+  const bottomCountEl = document.getElementById('bottomCartCount');
+  if (bottomCountEl) bottomCountEl.textContent = count;
   const cartBtn = document.getElementById('cartBtn');
   if (cartBtn) cartBtn.setAttribute('aria-label', `Shopping cart, ${count} item${count === 1 ? '' : 's'}`);
   document.getElementById('cartTotalAmount').textContent = formatPrice(total);
@@ -844,10 +857,40 @@ document.addEventListener('click', (e) => {
     return;
   }
 
+  const wishlistToggle = e.target.closest('[data-wishlist-toggle]');
+  if (wishlistToggle) {
+    e.stopPropagation();
+    toggleWishlist(wishlistToggle.dataset.wishlistToggle, wishlistToggle);
+    return;
+  }
+
+  const wishlistRemove = e.target.closest('[data-wishlist-remove]');
+  if (wishlistRemove) {
+    e.stopPropagation();
+    toggleWishlist(wishlistRemove.dataset.wishlistRemove);
+    return;
+  }
+
+  const wishlistAdd = e.target.closest('[data-wishlist-add]');
+  if (wishlistAdd) {
+    e.stopPropagation();
+    closeWishlist();
+    addToCartById(wishlistAdd.dataset.wishlistAdd);
+    return;
+  }
+
+  const compareButton = e.target.closest('[data-compare]');
+  if (compareButton) {
+    e.stopPropagation();
+    openCompareFor(compareButton.dataset.compare);
+    return;
+  }
+
   const addButton = e.target.closest('[data-add-to-cart]');
   if (addButton) {
     e.stopPropagation();
     addToCartById(addButton.dataset.addToCart);
+    return;
   }
 });
 
@@ -1053,6 +1096,467 @@ function renderCheckoutConfirmation(data, phone, itemCount = 0) {
     </div>`;
 }
 
+// ============ SHOPPING HELPERS ============
+const LOCATION_KEY = 'jenganasi_location';
+
+function readStoredList(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key) || '[]');
+    return Array.isArray(value) ? value : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveStoredList(key, list) {
+  try { localStorage.setItem(key, JSON.stringify(list)); } catch { }
+}
+
+function loadWishlist() {
+  wishlist = readStoredList(WISHLIST_KEY).map(String);
+  updateWishlistUI();
+}
+
+function saveWishlist() {
+  saveStoredList(WISHLIST_KEY, wishlist);
+  updateWishlistUI();
+}
+
+function isWishlisted(productId) {
+  return wishlist.includes(String(productId));
+}
+
+function updateWishlistUI() {
+  const count = wishlist.length;
+  const countEl = document.getElementById('wishlistCount');
+  if (countEl) countEl.textContent = String(count);
+  const mobileCount = document.getElementById('mobileWishlistCount');
+  if (mobileCount) mobileCount.textContent = String(count);
+  const button = document.getElementById('wishlistBtn');
+  if (button) button.setAttribute('aria-label', `Wishlist, ${count} saved item${count === 1 ? '' : 's'}`);
+  const footer = document.getElementById('wishlistFooter');
+  if (footer) footer.hidden = count === 0;
+  const itemCount = document.getElementById('wishlistItemCount');
+  if (itemCount) itemCount.textContent = String(count);
+  const plural = document.getElementById('wishlistItemPlural');
+  if (plural) plural.textContent = count === 1 ? '' : 's';
+}
+
+function toggleWishlist(productId, trigger) {
+  const id = String(productId);
+  const product = allProducts.find(item => String(item.id) === id);
+  const wasSaved = isWishlisted(id);
+  wishlist = wasSaved ? wishlist.filter(item => item !== id) : [...wishlist, id];
+  saveWishlist();
+  renderWishlistDrawer();
+  if (trigger) {
+    trigger.classList.toggle('is-saved', !wasSaved);
+    trigger.setAttribute('aria-pressed', String(!wasSaved));
+    trigger.setAttribute('aria-label', `${wasSaved ? 'Save' : 'Remove'} ${product?.name || 'product'} ${wasSaved ? 'to' : 'from'} wishlist`);
+  }
+  showToast(wasSaved ? 'Removed from wishlist' : 'Saved to wishlist', wasSaved ? 'info' : 'success');
+}
+
+function renderWishlistDrawer() {
+  const container = document.getElementById('wishlistItems');
+  if (!container) return;
+  const items = wishlist
+    .map(id => allProducts.find(product => String(product.id) === String(id)))
+    .filter(Boolean);
+
+  if (items.length === 0) {
+    container.innerHTML = `
+      <div class="drawer-empty">
+        <span class="drawer-empty-icon" aria-hidden="true">
+          <svg width="34" height="34" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </span>
+        <h3>Your wishlist is empty</h3>
+        <p>Tap the heart on any material to save it here for later.</p>
+        <button type="button" class="btn btn-primary" onclick="closeWishlist();scrollToProducts()">Browse materials</button>
+      </div>`;
+    updateWishlistUI();
+    return;
+  }
+
+  container.innerHTML = items.map(product => {
+    const stock = Number(product.stock || 0);
+    return `
+      <article class="wishlist-item">
+        <img src="${productImage(product)}" alt="${esc(product.name)}" width="72" height="72" loading="lazy"
+          onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
+        <div class="wishlist-item-info">
+          <span class="wishlist-item-brand">${esc(productBrand(product))}</span>
+          <h3>${esc(product.name)}</h3>
+          <p>${formatPrice(product.price)} <span>/${esc(product.unit || 'unit')}</span></p>
+          <span class="wishlist-item-vendor">${esc(product.vendor || 'Verified supplier')}</span>
+        </div>
+        <div class="wishlist-item-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-wishlist-add="${esc(product.id)}" ${stock <= 0 ? 'disabled' : ''}>
+            ${stock <= 0 ? 'Out of stock' : 'Add to cart'}
+          </button>
+          <button type="button" class="wishlist-remove" data-wishlist-remove="${esc(product.id)}" aria-label="Remove ${esc(product.name)} from wishlist">
+            Remove
+          </button>
+        </div>
+      </article>`;
+  }).join('');
+
+  updateWishlistUI();
+}
+
+function openWishlist() {
+  const overlay = document.getElementById('wishlistOverlay');
+  if (!overlay) return;
+  lastWishlistTrigger = document.activeElement;
+  closeMobileMenu();
+  renderWishlistDrawer();
+  overlay.hidden = false;
+  document.body.style.overflow = 'hidden';
+  requestAnimationFrame(() => {
+    overlay.classList.add('is-open');
+    overlay.querySelector('.modal-close')?.focus({preventScroll: true});
+  });
+}
+
+function closeWishlist() {
+  const overlay = document.getElementById('wishlistOverlay');
+  if (!overlay || overlay.hidden) return;
+  overlay.classList.remove('is-open');
+  document.body.style.overflow = '';
+  setTimeout(() => { overlay.hidden = true; }, 220);
+  if (lastWishlistTrigger && typeof lastWishlistTrigger.focus === 'function') {
+    lastWishlistTrigger.focus({preventScroll: true});
+  }
+}
+
+function addAllWishlistToCart() {
+  let added = 0;
+  wishlist.forEach(id => {
+    const product = allProducts.find(item => String(item.id) === String(id));
+    if (!product || Number(product.stock) <= 0) return;
+    const existing = cart.find(item => String(item.id) === String(product.id));
+    const stock = Number(product.stock);
+    const maxQuantity = Number.isFinite(stock) && stock > 0 ? stock : 9999;
+    if (existing) {
+      existing.quantity = Math.min(maxQuantity, existing.quantity + 1);
+    } else {
+      cart.push({...product, quantity: 1});
+    }
+    added += 1;
+  });
+  if (!added) {
+    showToast('No in-stock wishlist items to add.', 'warning');
+    return;
+  }
+  updateCartUI();
+  closeWishlist();
+  openCart();
+  showToast(`${added} wishlist item${added === 1 ? '' : 's'} added to cart`, 'success');
+}
+
+function productBrand(product) {
+  return String(product?.brand || product?.brand_name || product?.vendor || 'JengaNasi').trim();
+}
+
+function vendorForProduct(product) {
+  const vendorName = String(product?.vendor || '').trim().toLowerCase();
+  const vendorEmail = String(product?.vendorEmail || '').trim().toLowerCase();
+  return allVendors.find(vendor =>
+    (vendorEmail && String(vendor.email || '').toLowerCase() === vendorEmail) ||
+    String(vendor.store_name || '').trim().toLowerCase() === vendorName
+  );
+}
+
+function isProductVerified(product) {
+  if (typeof product?.verified === 'boolean') return product.verified;
+  const vendor = vendorForProduct(product);
+  if (vendor) return vendor.verified !== false;
+  return false;
+}
+
+function productFamilyKey(product) {
+  return String(product?.name || '')
+    .toLowerCase()
+    .replace(/\b\d+([.,]\d+)?\s*(kg|g|mm|cm|m|m2|m²|m3|m³|inch|in|ft|litre|liter|l|bag|bags|piece|pieces|sheet|sheets|bucket|buckets|meter|metre|roll|rolls|pack|packs)\b/g, ' ')
+    .replace(/\b\d+([.,]\d+)?\b/g, ' ')
+    .replace(/\b(portland|opc|ppc|grade|size|type|new|premium|heavy|duty)\b/g, ' ')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function renderCompare(productId) {
+  const content = document.getElementById('compareContent');
+  if (!content) return;
+  const product = allProducts.find(item => String(item.id) === String(productId));
+  if (!product) {
+    showToast('This product is no longer available.', 'warning');
+    return;
+  }
+
+  const family = productFamilyKey(product);
+  const price = Number(product.price || 0);
+
+  const candidates = allProducts
+    .filter(item => String(item.id) !== String(product.id))
+    .filter(item => String(item.vendor || '').toLowerCase() !== String(product.vendor || '').toLowerCase())
+    .map(item => ({
+      product: item,
+      exact: family && productFamilyKey(item) === family,
+      sameCategory: String(item.category || '') === String(product.category || '')
+    }))
+    .filter(item => item.exact || item.sameCategory)
+    .sort((a, b) =>
+      Number(b.exact) - Number(a.exact) ||
+      Math.abs(Number(a.product.price || 0) - price) - Math.abs(Number(b.product.price || 0) - price)
+    );
+
+  const byVendor = new Map();
+  candidates.forEach(candidate => {
+    const key = String(candidate.product.vendor || '').toLowerCase();
+    const existing = byVendor.get(key);
+    if (!existing || (candidate.exact && !existing.exact)) byVendor.set(key, candidate);
+  });
+
+  const offers = [
+    {product, exact: true, sameCategory: true, isCurrent: true},
+    ...Array.from(byVendor.values()).slice(0, 5)
+  ].sort((a, b) => Number(a.product.price || 0) - Number(b.product.price || 0));
+
+  const bestPrice = Math.min(...offers.map(offer => Number(offer.product.price || 0)));
+  const title = document.getElementById('compareTitle');
+  if (title) title.textContent = `Compare ${categoryLabel(product.category)} prices`;
+
+  content.innerHTML = `
+    <div class="compare-summary">
+      <div class="compare-summary-media">
+        <img src="${productImage(product)}" alt="${esc(product.name)}" width="132" height="132"
+          onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
+      </div>
+      <div>
+        <span class="modal-kicker">${esc(categoryLabel(product.category))}</span>
+        <h3>${esc(product.name)}</h3>
+        <p>${offers.length} supplier${offers.length === 1 ? '' : 's'} compared · prices in TZS per ${esc(product.unit || 'unit')}</p>
+      </div>
+    </div>
+
+    <div class="compare-offers" role="list" aria-label="Supplier price comparison">
+      ${offers.map(offer => {
+        const item = offer.product;
+        const verified = isProductVerified(item);
+        const stock = Number(item.stock || 0);
+        const rating = Number(item.rating || 0);
+        const isBest = Number(item.price || 0) === bestPrice;
+        return `
+          <div class="compare-offer${isBest ? ' is-best' : ''}" role="listitem">
+            <div class="compare-offer-main">
+              <div class="compare-offer-vendor">
+                <strong>${esc(item.vendor || 'Verified supplier')}</strong>
+                <span class="verified-pill ${verified ? 'is-verified' : ''}">${verified ? '✓ Verified' : 'Supplier'}</span>
+                <span class="compare-offer-location">📍 ${esc(item.vendorRegion || 'Tanzania')}</span>
+              </div>
+              <div class="compare-offer-price">
+                <strong>${formatPrice(item.price)}</strong>
+                <span>/${esc(item.unit || 'unit')}</span>
+                ${isBest ? '<span class="best-price-badge">Best price</span>' : ''}
+              </div>
+            </div>
+            <div class="compare-offer-meta">
+              <span>${rating > 0 ? `★ ${rating.toFixed(1)}` : 'New supplier'}</span>
+              <span>${stock > 0 ? `${stock} in stock` : 'Out of stock'}</span>
+              <span>${offer.exact ? 'Same material' : 'Similar material'}</span>
+              ${offer.isCurrent ? '<span class="compare-current">Viewing now</span>' : ''}
+            </div>
+            <div class="compare-offer-actions">
+              <button type="button" class="btn btn-primary btn-sm" data-add-to-cart="${esc(item.id)}" ${stock <= 0 ? 'disabled' : ''}>
+                ${stock <= 0 ? 'Out of stock' : 'Add to cart'}
+              </button>
+              <button type="button" class="btn btn-ghost btn-sm" onclick="viewProduct('${esc(item.id)}')">View details</button>
+            </div>
+          </div>`;
+      }).join('')}
+    </div>
+
+    <p class="compare-note">
+      Prices and stock are supplied by each vendor and confirmed at checkout. Delivery is arranged directly with your chosen supplier.
+    </p>`;
+}
+
+function openCompareFor(productId) {
+  closeModal('productModal');
+  renderCompare(productId);
+  openModal('compareModal');
+}
+
+function trackRecentlyViewed(productId) {
+  const id = String(productId);
+  recentlyViewed = [id, ...recentlyViewed.filter(item => item !== id)].slice(0, 8);
+  saveStoredList(RECENT_KEY, recentlyViewed);
+  renderRecentlyViewed();
+}
+
+function loadRecentlyViewed() {
+  recentlyViewed = readStoredList(RECENT_KEY).map(String).slice(0, 8);
+  renderRecentlyViewed();
+}
+
+function renderRecentlyViewed() {
+  const section = document.getElementById('recently-viewed');
+  const rail = document.getElementById('recentRail');
+  if (!section || !rail) return;
+
+  const items = recentlyViewed
+    .map(id => allProducts.find(product => String(product.id) === String(id)))
+    .filter(Boolean);
+
+  section.hidden = items.length === 0;
+  if (items.length === 0) {
+    rail.innerHTML = '';
+    return;
+  }
+
+  rail.innerHTML = items.map(product => {
+    const rating = Number(product.rating || 0);
+    return `
+      <article class="recent-card" data-product-id="${esc(product.id)}" onclick="viewProduct(this.dataset.productId)">
+        <div class="recent-card-media">
+          <img src="${productImage(product)}" alt="${esc(product.name)}" loading="lazy" width="180" height="140"
+            onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
+        </div>
+        <div class="recent-card-body">
+          <span class="product-brand">${esc(productBrand(product))}</span>
+          <h3>${esc(product.name)}</h3>
+          <p class="recent-card-price">${formatPrice(product.price)} <span>/${esc(product.unit || 'unit')}</span></p>
+          <p class="recent-card-meta">${esc(product.vendor || 'Verified supplier')} · ${rating > 0 ? `★ ${rating.toFixed(1)}` : 'New'}</p>
+        </div>
+      </article>`;
+  }).join('');
+}
+
+function clearRecentlyViewed() {
+  recentlyViewed = [];
+  saveStoredList(RECENT_KEY, []);
+  renderRecentlyViewed();
+  showToast('Recently viewed history cleared', 'info');
+}
+
+function populateFilterLocations() {
+  const select = document.getElementById('filterLocation');
+  if (!select) return;
+  const current = select.value;
+  select.innerHTML = '<option value="">All Tanzania</option>' + REGIONS.map(region =>
+    `<option value="${esc(region)}"${region === current ? ' selected' : ''}>${esc(region)}</option>`
+  ).join('');
+}
+
+function syncFilterControls() {
+  const search = document.getElementById('catalogSearch');
+  if (search && search.value !== activeFilters.search) search.value = activeFilters.search;
+  const location = document.getElementById('filterLocation');
+  if (location) location.value = activeFilters.location || '';
+  const min = document.getElementById('filterMin');
+  if (min) min.value = activeFilters.min || '';
+  const max = document.getElementById('filterMax');
+  if (max) max.value = activeFilters.max || '';
+  const verified = document.getElementById('filterVerified');
+  if (verified) verified.checked = Boolean(activeFilters.verified);
+  const sort = document.getElementById('sortSelect');
+  if (sort) sort.value = currentSort;
+  updateFilterCount();
+}
+
+function activeFilterEntries() {
+  const entries = [];
+  if (activeFilters.search) entries.push({key: 'search', label: `Search: “${activeFilters.search}”`});
+  if (activeFilters.category) entries.push({key: 'category', label: categoryLabel(activeFilters.category)});
+  if (activeFilters.vendor) entries.push({key: 'vendor', label: activeFilters.vendor});
+  if (activeFilters.location) entries.push({key: 'location', label: `Location: ${activeFilters.location}`});
+  if (activeFilters.min || activeFilters.max) {
+    const min = activeFilters.min ? formatPrice(activeFilters.min) : 'Any';
+    const max = activeFilters.max ? formatPrice(activeFilters.max) : 'Any';
+    entries.push({key: 'price', label: `Price: ${min} – ${max}`});
+  }
+  if (activeFilters.verified) entries.push({key: 'verified', label: 'Verified suppliers'});
+  return entries;
+}
+
+function updateFilterCount() {
+  const entries = activeFilterEntries();
+  const count = document.getElementById('filterCount');
+  if (count) {
+    count.hidden = entries.length === 0;
+    count.textContent = String(entries.length);
+  }
+  const chips = document.getElementById('activeFilterChips');
+  const clearAll = document.getElementById('clearAllFilters');
+  if (clearAll) clearAll.hidden = entries.length === 0;
+  if (!chips) return;
+  chips.hidden = entries.length === 0;
+  chips.innerHTML = entries.map(entry => `
+    <button type="button" class="active-filter-chip" onclick="removeActiveFilter('${entry.key}')">
+      ${esc(entry.label)}
+      <span aria-hidden="true">×</span>
+      <span class="sr-only">Remove filter</span>
+    </button>`).join('');
+}
+
+function removeActiveFilter(key) {
+  const next = {...activeFilters};
+  if (key === 'price') {
+    next.min = '';
+    next.max = '';
+  } else if (key === 'verified') {
+    next.verified = false;
+  } else if (key in next) {
+    next[key] = '';
+  }
+  setProductFilters(next, {scroll: false});
+}
+
+function applyFiltersFromControls(options = {}) {
+  const searchInput = document.getElementById('catalogSearch');
+  const location = document.getElementById('filterLocation');
+  const min = document.getElementById('filterMin');
+  const max = document.getElementById('filterMax');
+  const verified = document.getElementById('filterVerified');
+  setProductFilters({
+    ...activeFilters,
+    search: (searchInput?.value || '').trim(),
+    location: location?.value || '',
+    min: min?.value || '',
+    max: max?.value || '',
+    verified: Boolean(verified?.checked)
+  }, options);
+}
+
+function toggleCatalogFilters(force) {
+  const panel = document.getElementById('catalogFilters');
+  const button = document.getElementById('filterToggle');
+  if (!panel || !button) return;
+  const open = force === undefined ? !panel.classList.contains('is-open') : Boolean(force);
+  panel.classList.toggle('is-open', open);
+  button.setAttribute('aria-expanded', String(open));
+}
+
+function focusCatalogSearch(event) {
+  if (event) event.preventDefault();
+  closeMobileMenu();
+  const search = document.getElementById('catalogSearch');
+  const section = document.getElementById('products');
+  if (!section) return;
+  section.scrollIntoView({behavior: 'smooth', block: 'start'});
+  setTimeout(() => search?.focus({preventScroll: true}), 380);
+}
+
+function openCategoriesSection(event) {
+  if (event) event.preventDefault();
+  closeMobileMenu();
+  setCategoryPanel(true);
+  const section = document.getElementById('categories');
+  if (section) section.scrollIntoView({behavior: 'smooth', block: 'start'});
+  history.pushState(null, '', '#categories');
+}
+
 // ============ PRODUCTS & VENDORS ============
 const USE_DEMO_PRODUCTS = new URLSearchParams(location.search).get('demo') === '1';
 
@@ -1120,6 +1624,9 @@ function renderStorefront() {
   renderVendors();
   updateHeroStats();
   updateTrustLogos();
+  renderWishlistDrawer();
+  renderRecentlyViewed();
+  updateWishlistUI();
 }
 
 function setStatValue(id, value) {
@@ -1138,11 +1645,15 @@ function updateHeroStats() {
   setStatValue('statCategories', categories.size || CATEGORIES.length);
   setStatValue('statRegions', regions.size || null);
 
-  const badge = document.getElementById('heroBadgeText');
-  if (badge) {
-    badge.textContent = vendorCount
-      ? `${vendorCount} verified vendor${vendorCount === 1 ? '' : 's'}`
-      : 'Verified suppliers';
+  const note = document.getElementById('heroLiveNote');
+  if (note) {
+    const parts = [];
+    if (productCount) parts.push(`${productCount} material${productCount === 1 ? '' : 's'}`);
+    if (vendorCount) parts.push(`${vendorCount} verified supplier${vendorCount === 1 ? '' : 's'}`);
+    if (regions.size) parts.push(`${regions.size} region${regions.size === 1 ? '' : 's'}`);
+    note.textContent = parts.length
+      ? `Live prices · ${parts.join(' · ')}`
+      : 'Live prices from verified suppliers across Tanzania';
   }
 }
 
@@ -1164,18 +1675,22 @@ function updateTrustLogos() {
 
 function loadMockProducts() {
   allProducts = [
-    {id: 'demo-1', name: 'Portland Cement 50kg', category: 'cement', price: 18500, unit: 'bag', stock: 500, vendor: 'Simba Cement', vendorEmail: 'demo@simba.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 234, image: 'assets/cement.svg'},
-    {id: 'demo-2', name: 'TMT Steel Rebar 12mm', category: 'steel', price: 32000, unit: 'piece', stock: 200, vendor: 'Africa Steel', vendorEmail: 'demo@africasteel.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.9, reviews: 189, image: 'https://images.unsplash.com/photo-1530863506128-dc9eb5c3e0fc?w=400&q=80'},
-    {id: 'demo-3', name: 'Ceramic Floor Tiles 60x60', category: 'tiles', price: 28000, unit: 'm²', stock: 1000, vendor: 'Tile Master', vendorEmail: 'demo@tilemaster.co.tz', vendorRegion: 'Arusha', rating: 4.7, reviews: 156, image: 'https://images.unsplash.com/photo-1523350165414-082d792c4bcc?w=400&q=80'},
-    {id: 'demo-4', name: 'Corrugated Iron Sheets 3m', category: 'roofing', price: 38000, unit: 'sheet', stock: 300, vendor: 'RoofTech', vendorEmail: 'demo@rooftech.co.tz', vendorRegion: 'Mwanza', rating: 4.6, reviews: 98, image: 'https://images.unsplash.com/photo-1673645652350-6a4c31c1c78f?w=400&q=80'},
-    {id: 'demo-5', name: 'Weather Guard Paint 20L', category: 'paint', price: 245000, unit: 'bucket', stock: 150, vendor: 'ColorWorld', vendorEmail: 'demo@colorworld.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 201, image: 'https://images.unsplash.com/photo-1542238060-646c7ed65622?w=400&q=80'},
-    {id: 'demo-6', name: 'PVC Pipes 4 inch', category: 'plumbing', price: 28000, unit: 'piece', stock: 400, vendor: 'PipeLine', vendorEmail: 'demo@pipeline.co.tz', vendorRegion: 'Mbeya', rating: 4.5, reviews: 87, image: 'assets/pipes.svg'},
-    {id: 'demo-7', name: 'Concrete Blocks 6 inch', category: 'cement', price: 3200, unit: 'piece', stock: 2000, vendor: 'Simba Cement', vendorEmail: 'demo@simba.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.7, reviews: 145, image: 'assets/cement.svg'},
-    {id: 'demo-8', name: 'Stainless Steel Pipes 2 inch', category: 'steel', price: 28000, unit: 'meter', stock: 500, vendor: 'Africa Steel', vendorEmail: 'demo@africasteel.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 92, image: 'assets/pipes.svg'},
-    {id: 'demo-9', name: 'Porcelain Wall Tiles 30x60', category: 'tiles', price: 24000, unit: 'm²', stock: 800, vendor: 'Tile Master', vendorEmail: 'demo@tilemaster.co.tz', vendorRegion: 'Arusha', rating: 4.6, reviews: 78, image: 'https://images.unsplash.com/photo-1551893478-d726eaf0442c?w=400&q=80'},
-    {id: 'demo-10', name: 'Clay Roof Tiles Red', category: 'roofing', price: 2200, unit: 'piece', stock: 1500, vendor: 'RoofTech', vendorEmail: 'demo@rooftech.co.tz', vendorRegion: 'Mwanza', rating: 4.5, reviews: 67, image: 'https://images.unsplash.com/photo-1518736346281-76873166a64a?w=400&q=80'},
-    {id: 'demo-11', name: 'Acrylic Emulsion Paint 10L', category: 'paint', price: 68000, unit: 'bucket', stock: 300, vendor: 'ColorWorld', vendorEmail: 'demo@colorworld.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.7, reviews: 112, image: 'https://images.unsplash.com/photo-1525909002-1b05e0c869d8?w=400&q=80'},
-    {id: 'demo-12', name: 'HDPE Pipes 63mm', category: 'plumbing', price: 9500, unit: 'meter', stock: 1000, vendor: 'PipeLine', vendorEmail: 'demo@pipeline.co.tz', vendorRegion: 'Mbeya', rating: 4.6, reviews: 54, image: 'https://images.unsplash.com/photo-1729169927271-7826d8aae360?w=400&q=80'}
+    {id: 'demo-1', name: 'Portland Cement 50kg', brand: 'Twiga', category: 'cement', price: 18500, unit: 'bag', stock: 500, vendor: 'Simba Cement', vendorEmail: 'demo@simba.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 234, image: 'assets/cement.svg'},
+    {id: 'demo-2', name: 'TMT Steel Rebar 12mm', brand: 'TMT', category: 'steel', price: 32000, unit: 'piece', stock: 200, vendor: 'Africa Steel', vendorEmail: 'demo@africasteel.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.9, reviews: 189, image: 'https://images.unsplash.com/photo-1530863506128-dc9eb5c3e0fc?w=400&q=80'},
+    {id: 'demo-3', name: 'Ceramic Floor Tiles 60x60', brand: 'TileCity', category: 'tiles', price: 28000, unit: 'm²', stock: 1000, vendor: 'Tile Master', vendorEmail: 'demo@tilemaster.co.tz', vendorRegion: 'Arusha', rating: 4.7, reviews: 156, image: 'https://images.unsplash.com/photo-1523350165414-082d792c4bcc?w=400&q=80'},
+    {id: 'demo-4', name: 'Corrugated Iron Sheets 3m', brand: 'Maisha', category: 'roofing', price: 38000, unit: 'sheet', stock: 300, vendor: 'RoofTech', vendorEmail: 'demo@rooftech.co.tz', vendorRegion: 'Mwanza', rating: 4.6, reviews: 98, image: 'https://images.unsplash.com/photo-1673645652350-6a4c31c1c78f?w=400&q=80'},
+    {id: 'demo-5', name: 'Weather Guard Paint 20L', brand: 'Crown', category: 'paint', price: 245000, unit: 'bucket', stock: 150, vendor: 'ColorWorld', vendorEmail: 'demo@colorworld.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 201, image: 'https://images.unsplash.com/photo-1542238060-646c7ed65622?w=400&q=80'},
+    {id: 'demo-6', name: 'PVC Pipes 4 inch', brand: 'Astral', category: 'plumbing', price: 28000, unit: 'piece', stock: 400, vendor: 'PipeLine', vendorEmail: 'demo@pipeline.co.tz', vendorRegion: 'Mbeya', rating: 4.5, reviews: 87, image: 'assets/pipes.svg'},
+    {id: 'demo-7', name: 'Concrete Blocks 6 inch', brand: 'Simba', category: 'cement', price: 3200, unit: 'piece', stock: 2000, vendor: 'Simba Cement', vendorEmail: 'demo@simba.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.7, reviews: 145, image: 'assets/cement.svg'},
+    {id: 'demo-8', name: 'Stainless Steel Pipes 2 inch', brand: 'TMT', category: 'steel', price: 28000, unit: 'meter', stock: 500, vendor: 'Africa Steel', vendorEmail: 'demo@africasteel.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.8, reviews: 92, image: 'assets/pipes.svg'},
+    {id: 'demo-9', name: 'Porcelain Wall Tiles 30x60', brand: 'TileCity', category: 'tiles', price: 24000, unit: 'm²', stock: 800, vendor: 'Tile Master', vendorEmail: 'demo@tilemaster.co.tz', vendorRegion: 'Arusha', rating: 4.6, reviews: 78, image: 'https://images.unsplash.com/photo-1551893478-d726eaf0442c?w=400&q=80'},
+    {id: 'demo-10', name: 'Clay Roof Tiles Red', brand: 'Maisha', category: 'roofing', price: 2200, unit: 'piece', stock: 1500, vendor: 'RoofTech', vendorEmail: 'demo@rooftech.co.tz', vendorRegion: 'Mwanza', rating: 4.5, reviews: 67, image: 'https://images.unsplash.com/photo-1518736346281-76873166a64a?w=400&q=80'},
+    {id: 'demo-11', name: 'Acrylic Emulsion Paint 10L', brand: 'Crown', category: 'paint', price: 68000, unit: 'bucket', stock: 300, vendor: 'ColorWorld', vendorEmail: 'demo@colorworld.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.7, reviews: 112, image: 'https://images.unsplash.com/photo-1525909002-1b05e0c869d8?w=400&q=80'},
+    {id: 'demo-12', name: 'HDPE Pipes 63mm', brand: 'Astral', category: 'plumbing', price: 9500, unit: 'meter', stock: 1000, vendor: 'PipeLine', vendorEmail: 'demo@pipeline.co.tz', vendorRegion: 'Mbeya', rating: 4.6, reviews: 54, image: 'https://images.unsplash.com/photo-1729169927271-7826d8aae360?w=400&q=80'},
+    {id: 'demo-13', name: 'Portland Cement 50kg', brand: 'Twiga', category: 'cement', price: 19200, unit: 'bag', stock: 420, vendor: 'Twiga Cement', vendorEmail: 'demo@twiga.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.6, reviews: 118, image: 'https://images.unsplash.com/photo-1773394089934-3e29f2a3d6a9?w=400&q=75&auto=format&fit=crop'},
+    {id: 'demo-14', name: 'Portland Cement 50kg', brand: 'Dangote', category: 'cement', price: 17800, unit: 'bag', stock: 650, vendor: 'Dangote Cement', vendorEmail: 'demo@dangote.co.tz', vendorRegion: 'Dar es Salaam', rating: 4.4, reviews: 76, image: 'assets/cement.svg'},
+    {id: 'demo-15', name: 'TMT Steel Rebar 12mm', brand: 'Steel Point', category: 'steel', price: 30500, unit: 'piece', stock: 180, vendor: 'Steel Point', vendorEmail: 'demo@steelpoint.co.tz', vendorRegion: 'Arusha', rating: 4.7, reviews: 61, image: 'https://images.unsplash.com/photo-1530863506128-dc9eb5c3e0fc?w=400&q=80'},
+    {id: 'demo-16', name: 'Ceramic Floor Tiles 60x60', brand: 'TileCity', category: 'tiles', price: 26500, unit: 'm²', stock: 700, vendor: 'Arusha Tiles', vendorEmail: 'demo@arushatiles.co.tz', vendorRegion: 'Arusha', rating: 4.5, reviews: 44, image: 'https://images.unsplash.com/photo-1523350165414-082d792c4bcc?w=400&q=80'}
   ];
   allVendors = [
     {id: 'demo-v1', store_name: 'Simba Cement', region: 'Dar es Salaam', rating: 4.8, product_count: 2, photo: 'assets/cement.svg'},
@@ -1183,7 +1698,11 @@ function loadMockProducts() {
     {id: 'demo-v3', store_name: 'Tile Master', region: 'Arusha', rating: 4.7, product_count: 2, photo: 'https://images.unsplash.com/photo-1523350165414-082d792c4bcc?w=200&q=70'},
     {id: 'demo-v4', store_name: 'RoofTech', region: 'Mwanza', rating: 4.6, product_count: 2, photo: 'https://images.unsplash.com/photo-1673645652350-6a4c31c1c78f?w=200&q=70'},
     {id: 'demo-v5', store_name: 'ColorWorld', region: 'Dar es Salaam', rating: 4.8, product_count: 2, photo: 'https://images.unsplash.com/photo-1542238060-646c7ed65622?w=200&q=70'},
-    {id: 'demo-v6', store_name: 'PipeLine', region: 'Mbeya', rating: 4.5, product_count: 2, photo: 'assets/pipes.svg'}
+    {id: 'demo-v6', store_name: 'PipeLine', region: 'Mbeya', rating: 4.5, product_count: 2, photo: 'assets/pipes.svg'},
+    {id: 'demo-v7', store_name: 'Twiga Cement', region: 'Dar es Salaam', rating: 4.6, product_count: 1, photo: 'assets/cement.svg'},
+    {id: 'demo-v8', store_name: 'Dangote Cement', region: 'Dar es Salaam', rating: 4.4, product_count: 1, photo: 'assets/cement.svg'},
+    {id: 'demo-v9', store_name: 'Steel Point', region: 'Arusha', rating: 4.7, product_count: 1, photo: 'https://images.unsplash.com/photo-1530863506128-dc9eb5c3e0fc?w=200&q=70'},
+    {id: 'demo-v10', store_name: 'Arusha Tiles', region: 'Arusha', rating: 4.5, product_count: 1, photo: 'https://images.unsplash.com/photo-1523350165414-082d792c4bcc?w=200&q=70'}
   ];
   hydrateVendors();
   renderStorefront();
@@ -1199,6 +1718,8 @@ function renderProducts() {
 
   let filtered = [...allProducts];
   const query = activeFilters.search.toLowerCase();
+  const minPrice = activeFilters.min === '' ? null : Number(activeFilters.min);
+  const maxPrice = activeFilters.max === '' ? null : Number(activeFilters.max);
 
   if (activeFilters.category) {
     filtered = filtered.filter(p => String(p.category || '').toLowerCase() === activeFilters.category);
@@ -1206,40 +1727,55 @@ function renderProducts() {
   if (activeFilters.vendor) {
     filtered = filtered.filter(p => String(p.vendor || '').toLowerCase() === activeFilters.vendor.toLowerCase());
   }
+  if (activeFilters.location) {
+    filtered = filtered.filter(p => String(p.vendorRegion || '').toLowerCase() === activeFilters.location.toLowerCase());
+  }
+  if (Number.isFinite(minPrice)) {
+    filtered = filtered.filter(p => Number(p.price) >= minPrice);
+  }
+  if (Number.isFinite(maxPrice)) {
+    filtered = filtered.filter(p => Number(p.price) <= maxPrice);
+  }
+  if (activeFilters.verified) {
+    filtered = filtered.filter(isProductVerified);
+  }
   if (query) {
-    filtered = filtered.filter(p => [p.name, p.vendor, categoryLabel(p.category), p.category, p.vendorRegion, p.description]
+    filtered = filtered.filter(p => [p.name, productBrand(p), p.vendor, categoryLabel(p.category), p.category, p.vendorRegion, p.description]
       .some(value => String(value || '').toLowerCase().includes(query)));
   }
 
   switch (currentSort) {
     case 'price-asc': filtered.sort((a, b) => Number(a.price) - Number(b.price)); break;
     case 'price-desc': filtered.sort((a, b) => Number(b.price) - Number(a.price)); break;
-    case 'rating': filtered.sort((a, b) => Number(b.rating) - Number(a.rating)); break;
+    case 'rating': filtered.sort((a, b) => Number(b.rating) - Number(a.rating) || Number(b.reviews || 0) - Number(a.reviews || 0)); break;
     case 'newest': filtered.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0)); break;
     default:
       filtered.sort((a, b) => Number(b.rating || 0) - Number(a.rating || 0) || Number(b.reviews || 0) - Number(a.reviews || 0));
   }
 
   updateProductsHeader(filtered.length);
+  updateFilterCount();
 
   if (filtered.length === 0) {
     updateLoadMoreControls(0, 0);
-    const filtersActive = Boolean(activeFilters.search || activeFilters.category || activeFilters.vendor);
+    const filtersActive = activeFilterEntries().length > 0;
     const label = activeFilters.search
       ? `“${esc(activeFilters.search)}”`
       : activeFilters.vendor
         ? esc(activeFilters.vendor)
-        : 'this category';
+        : activeFilters.location
+          ? esc(activeFilters.location)
+          : 'these filters';
     grid.innerHTML = `
       <div class="empty-state">
         <div class="empty-state-icon">${filtersActive ? '🔍' : '🏗️'}</div>
-        <h3>${filtersActive ? 'No products match your search' : 'No products listed yet'}</h3>
+        <h3>${filtersActive ? 'No materials match these filters' : 'No products listed yet'}</h3>
         <p>${filtersActive
-          ? `We couldn't find anything for ${label}. Try another term or browse everything.`
-          : 'Verified vendors are onboarding. Check back soon, or register your business and be the first.'}</p>
+          ? `We couldn't find anything for ${label}. Try a wider price range or another location.`
+          : 'Verified suppliers are onboarding. Check back soon, or register your business and be the first.'}</p>
         ${filtersActive
-          ? '<button class="btn btn-primary" onclick="clearProductFilters(event)">Clear filters</button>'
-          : '<button class="btn btn-primary" onclick="openVendorRegistration()">Become a Vendor</button>'}
+          ? '<button class="btn btn-primary" onclick="clearProductFilters(event)">Clear all filters</button>'
+          : '<button class="btn btn-primary" onclick="openVendorRegistration()">Become a Supplier</button>'}
       </div>`;
     return;
   }
@@ -1249,28 +1785,59 @@ function renderProducts() {
     const rating = Number(p.rating || 0);
     const reviews = Number(p.reviews || 0);
     const stock = Number(p.stock || 0);
+    const verified = isProductVerified(p);
+    const saved = isWishlisted(p.id);
+    const stockClass = stock <= 0 ? 'is-out' : stock <= 10 ? 'is-low' : 'is-in';
+    const stockLabel = stock <= 0 ? 'Out of stock' : stock <= 10 ? `Only ${stock} left` : 'In stock';
     return `
-    <article class="card product-card" data-product-id="${esc(p.id)}" onclick="viewProduct(this.dataset.productId)">
-      <div class="product-image">
+    <article class="product-card${stock <= 0 ? ' is-out-of-stock' : ''}" data-product-id="${esc(p.id)}" onclick="if (!event.target.closest('button, a')) viewProduct(this.dataset.productId)">
+      <div class="product-media">
         <img src="${productImage(p)}" alt="${esc(p.name)}" loading="lazy" width="400" height="300"
              onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
-        ${p.badge ? `<span class="product-badge">${esc(p.badge)}</span>` : ''}
+        <div class="product-flags">
+          ${p.badge ? `<span class="product-flag">${esc(p.badge)}</span>` : ''}
+          ${stock <= 0 ? '<span class="product-flag is-muted">Out of stock</span>' : ''}
+        </div>
+        <button type="button" class="wishlist-toggle${saved ? ' is-saved' : ''}" data-wishlist-toggle="${esc(p.id)}"
+          aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Save'} ${esc(p.name)} ${saved ? 'from' : 'to'} wishlist">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </button>
       </div>
       <div class="product-body">
-        <div class="product-category"><span class="badge badge-info">${esc(categoryLabel(p.category))}</span></div>
+        <div class="product-topline">
+          <span class="product-brand">${esc(productBrand(p))}</span>
+          <span class="product-category-label">${esc(categoryLabel(p.category))}</span>
+        </div>
         <h3 class="product-name">${esc(p.name)}</h3>
-        <div class="product-meta">
+        <div class="product-rating-row">
+          <span class="product-rating">${rating > 0 ? `★ ${rating.toFixed(1)}` : '☆ New'}</span>
+          <span class="product-reviews">(${reviews} review${reviews === 1 ? '' : 's'})</span>
+          <span class="stock-pill ${stockClass}">${stockLabel}</span>
+        </div>
+        <div class="product-price-row">
+          <span class="product-price">${formatPrice(p.price)}</span>
+          <span class="product-unit">/${esc(p.unit || 'unit')}</span>
+        </div>
+        <div class="product-supplier-row">
           <button type="button" class="product-vendor" data-vendor-name="${esc(p.vendor)}"
-            onclick="event.stopPropagation();viewVendorByName(this.dataset.vendorName)">🏪 ${esc(p.vendor)}</button>
-          <span class="product-location">📍 ${esc(p.vendorRegion || 'Tanzania')}</span>
+            onclick="event.stopPropagation();viewVendorByName(this.dataset.vendorName)">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9 4.5 3h15L21 9"/><path d="M3 9v11h18V9"/><path d="M9 20v-6h6v6"/></svg>
+            ${esc(p.vendor)}
+          </button>
+          <span class="verified-pill ${verified ? 'is-verified' : ''}">${verified ? '✓ Verified' : 'Supplier'}</span>
         </div>
-        <div class="product-rating">
-          <span class="rating">${rating > 0 ? `★ ${rating.toFixed(1)}` : 'New'}</span>
-          <span class="reviews">(${reviews} review${reviews === 1 ? '' : 's'})</span>
+        <div class="product-location-row">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+          ${esc(p.vendorRegion || 'Tanzania')}
         </div>
-        <div class="product-footer">
-          <span class="product-price">${formatPrice(p.price)} <span class="unit">/${esc(p.unit || 'unit')}</span></span>
-          <button class="btn btn-primary btn-sm" data-add-to-cart="${esc(p.id)}" ${stock <= 0 ? 'disabled' : ''}>${stock <= 0 ? 'Out of stock' : 'Add to Cart'}</button>
+        <div class="product-actions">
+          <button type="button" class="btn btn-primary btn-sm product-add" data-add-to-cart="${esc(p.id)}" ${stock <= 0 ? 'disabled' : ''}>
+            ${stock <= 0 ? 'Out of stock' : 'Add to Cart'}
+          </button>
+          <button type="button" class="product-compare" data-compare="${esc(p.id)}" aria-label="Compare prices for ${esc(p.name)}">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 3 4 7l4 4"/><path d="M4 7h16"/><path d="m16 21 4-4-4-4"/><path d="M20 17H4"/></svg>
+            Compare
+          </button>
         </div>
       </div>
     </article>`;
@@ -1398,35 +1965,60 @@ function toggleVendorList() {
 }
 
 function parseProductFilters() {
+  const empty = {search: '', category: '', vendor: '', location: '', min: '', max: '', verified: false, sort: ''};
   const hash = location.hash.replace(/^#/, '');
-  if (!hash.startsWith('products')) return {search: '', category: '', vendor: ''};
+  if (!hash.startsWith('products')) return empty;
   const params = new URLSearchParams(hash.split('?')[1] || '');
   return {
     search: (params.get('search') || '').trim(),
     category: (params.get('category') || '').trim(),
-    vendor: (params.get('vendor') || '').trim()
+    vendor: (params.get('vendor') || '').trim(),
+    location: (params.get('location') || '').trim(),
+    min: (params.get('min') || '').trim(),
+    max: (params.get('max') || '').trim(),
+    verified: params.get('verified') === '1',
+    sort: (params.get('sort') || '').trim()
   };
 }
 
 function applyProductFilters() {
   productLimit = PRODUCT_PAGE_SIZE;
-  activeFilters = parseProductFilters();
+  const parsed = parseProductFilters();
+  currentSort = parsed.sort || 'featured';
+  activeFilters = {
+    search: parsed.search,
+    category: parsed.category,
+    vendor: parsed.vendor,
+    location: parsed.location,
+    min: parsed.min,
+    max: parsed.max,
+    verified: parsed.verified
+  };
+  syncFilterControls();
   renderProducts();
   renderCategories();
 }
 
-function setProductFilters(filters) {
+function setProductFilters(filters, options = {}) {
   const params = new URLSearchParams();
   if (filters.search) params.set('search', filters.search);
   if (filters.category) params.set('category', filters.category);
   if (filters.vendor) params.set('vendor', filters.vendor);
+  if (filters.location) params.set('location', filters.location);
+  if (filters.min !== undefined && filters.min !== '') params.set('min', filters.min);
+  if (filters.max !== undefined && filters.max !== '') params.set('max', filters.max);
+  if (filters.verified) params.set('verified', '1');
+  const sort = filters.sort || currentSort;
+  if (sort && sort !== 'featured') params.set('sort', sort);
   const hash = '#products' + (params.toString() ? '?' + params.toString() : '');
 
   history.pushState(null, '', hash);
   applyProductFilters();
 
-  const section = document.getElementById('products');
-  if (section) section.scrollIntoView({behavior: 'smooth', block: 'start'});
+  if (options.scroll !== false) {
+    const section = document.getElementById('products');
+    if (section) section.scrollIntoView({behavior: 'smooth', block: 'start'});
+  }
 }
 
 function setCategoryPanel(open) {
@@ -1445,14 +2037,12 @@ function toggleCategories() {
 }
 
 function filterByCategory(categoryId) {
-  // Collapse the picker after a choice so the catalogue stays front and centre.
-  setCategoryPanel(false);
-  setProductFilters({category: categoryId});
+  setCategoryPanel(true);
+  setProductFilters({category: categoryId, sort: currentSort});
 }
 
 function clearProductFilters(event) {
   if (event) event.preventDefault();
-  setCategoryPanel(false);
   history.pushState(null, '', '#products');
   applyProductFilters();
   const section = document.getElementById('products');
@@ -1463,14 +2053,22 @@ function updateProductsHeader(count) {
   const subtitle = document.getElementById('productsSubtitle');
   if (!subtitle) return;
 
-  let text = `${count} product${count === 1 ? '' : 's'}`;
-  if (activeFilters.vendor) text += ` from ${activeFilters.vendor}`;
-  if (activeFilters.category) text += ` in ${categoryLabel(activeFilters.category)}`;
-  if (activeFilters.search) text += ` matching “${activeFilters.search}”`;
+  const bits = [];
+  if (activeFilters.category) bits.push(`in ${categoryLabel(activeFilters.category)}`);
+  if (activeFilters.location) bits.push(`in ${activeFilters.location}`);
+  if (activeFilters.vendor) bits.push(`from ${activeFilters.vendor}`);
+  if (activeFilters.search) bits.push(`matching “${activeFilters.search}”`);
+  if (activeFilters.verified) bits.push('from verified suppliers');
+  if (activeFilters.min || activeFilters.max) {
+    const min = activeFilters.min ? formatPrice(activeFilters.min) : 'any price';
+    const max = activeFilters.max ? formatPrice(activeFilters.max) : 'any price';
+    bits.push(`priced ${min} – ${max}`);
+  }
 
-  subtitle.textContent = (activeFilters.vendor || activeFilters.category || activeFilters.search)
-    ? text
-    : 'Top-rated materials from verified vendors';
+  const countText = `${count} material${count === 1 ? '' : 's'}`;
+  subtitle.textContent = bits.length
+    ? `${countText} ${bits.join(' · ')}`
+    : 'Compare prices from verified suppliers across Tanzania';
 }
 
 function addToCartById(productId) {
@@ -1493,11 +2091,45 @@ function viewProduct(productId) {
   const content = document.getElementById('productContent');
   if (!content) return;
 
+  closeModal('compareModal');
+  trackRecentlyViewed(product.id);
+
   const rating = Number(product.rating || 0);
   const reviews = Number(product.reviews || 0);
   const stock = Number(product.stock || 0);
   const maxQuantity = Math.max(1, Math.min(stock, 999));
+  const saved = isWishlisted(product.id);
+  const verified = isProductVerified(product);
   const description = product.description || `Quality ${categoryLabel(product.category).toLowerCase()} supplied by a verified JengaNasi vendor.`;
+  const related = allProducts
+    .filter(item => String(item.id) !== String(product.id) && String(item.category || '') === String(product.category || ''))
+    .sort((a, b) =>
+      Number(String(b.vendor || '').toLowerCase() !== String(product.vendor || '').toLowerCase()) -
+      Number(String(a.vendor || '').toLowerCase() !== String(product.vendor || '').toLowerCase()) ||
+      Number(b.rating || 0) - Number(a.rating || 0)
+    )
+    .slice(0, 4);
+
+  const relatedHtml = related.length ? `
+    <div class="product-related">
+      <div class="product-related-head">
+        <h4>Related materials</h4>
+        <button type="button" class="btn btn-ghost btn-sm" onclick="closeModal('productModal');setProductFilters({category:'${esc(product.category)}'})">View all ${esc(categoryLabel(product.category))}</button>
+      </div>
+      <div class="related-grid">
+        ${related.map(item => `
+          <article class="related-card" onclick="viewProduct('${esc(item.id)}')">
+            <img src="${productImage(item)}" alt="${esc(item.name)}" width="160" height="120" loading="lazy"
+              onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
+            <div class="related-card-body">
+              <span class="product-brand">${esc(productBrand(item))}</span>
+              <h5>${esc(item.name)}</h5>
+              <p>${formatPrice(item.price)} <span>/${esc(item.unit || 'unit')}</span></p>
+              <span class="related-vendor">${esc(item.vendor || 'Verified supplier')}</span>
+            </div>
+          </article>`).join('')}
+      </div>
+    </div>` : '';
 
   content.innerHTML = `
     <div class="product-detail">
@@ -1505,9 +2137,17 @@ function viewProduct(productId) {
         <img src="${productImage(product)}" alt="${esc(product.name)}"
           onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
         ${product.badge ? `<span class="product-badge">${esc(product.badge)}</span>` : ''}
+        <button type="button" class="wishlist-toggle detail-wishlist${saved ? ' is-saved' : ''}" data-wishlist-toggle="${esc(product.id)}"
+          aria-pressed="${saved}" aria-label="${saved ? 'Remove' : 'Save'} ${esc(product.name)} ${saved ? 'from' : 'to'} wishlist">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="${saved ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+        </button>
       </div>
       <div class="product-detail-info">
-        <span class="badge badge-info">${esc(categoryLabel(product.category))}</span>
+        <div class="product-detail-tags">
+          <span class="badge badge-info">${esc(categoryLabel(product.category))}</span>
+          <span class="verified-pill ${verified ? 'is-verified' : ''}">${verified ? '✓ Verified supplier' : 'Supplier'}</span>
+        </div>
+        <span class="product-brand product-detail-brand">${esc(productBrand(product))}</span>
         <h3>${esc(product.name)}</h3>
         <div class="product-rating">
           <span class="rating">${rating > 0 ? `★ ${rating.toFixed(1)}` : 'New'}</span>
@@ -1529,10 +2169,12 @@ function viewProduct(productId) {
           <button class="btn btn-primary btn-lg" ${stock <= 0 ? 'disabled' : ''} onclick="addProductFromDetail('${esc(product.id)}')">
             ${stock <= 0 ? 'Out of stock' : 'Add to Cart'}
           </button>
+          <button type="button" class="btn btn-outline btn-lg" data-compare="${esc(product.id)}">Compare prices</button>
         </div>
-        <p class="product-detail-note">Delivery is arranged with the vendor after checkout.</p>
+        <p class="product-detail-note">Delivery is arranged with the vendor after checkout. Prices are confirmed by the supplier.</p>
       </div>
-    </div>`;
+    </div>
+    ${relatedHtml}`;
 
   openModal('productModal');
 }
@@ -1787,89 +2429,6 @@ function initPush() {
   // placeholder
 }
 
-// ============ HERO SLIDESHOW ============
-function initHeroSlides() {
-  const root = document.getElementById('heroSpotlight');
-  if (!root) return;
-
-  const slides = Array.from(root.querySelectorAll('.hero-slide'));
-  const progressButtons = Array.from(root.querySelectorAll('.hero-progress-btn'));
-  const stage = root.querySelector('.hero-slides');
-  if (slides.length < 2) return;
-
-  let index = 0;
-
-  function updateControls() {
-    progressButtons.forEach((button, buttonIndex) => {
-      const active = buttonIndex === index;
-      button.classList.toggle('is-active', active);
-      if (active) button.setAttribute('aria-current', 'true');
-      else button.removeAttribute('aria-current');
-    });
-  }
-
-  function render() {
-    slides.forEach((slide, slideIndex) => {
-      const active = slideIndex === index;
-      slide.classList.toggle('is-active', active);
-      slide.setAttribute('aria-hidden', active ? 'false' : 'true');
-      if (active) slide.removeAttribute('inert');
-      else slide.setAttribute('inert', '');
-    });
-    updateControls();
-  }
-
-  function goTo(nextIndex) {
-    const total = slides.length;
-    index = ((nextIndex % total) + total) % total;
-    render();
-  }
-
-  function step(delta) {
-    goTo(index + delta);
-  }
-
-  render();
-
-  progressButtons.forEach((button, buttonIndex) => {
-    button.addEventListener('click', () => goTo(buttonIndex));
-  });
-
-  root.addEventListener('keydown', (event) => {
-    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
-    if (document.activeElement && document.activeElement.closest('.hero-slide')) return;
-    event.preventDefault();
-    step(event.key === 'ArrowRight' ? 1 : -1);
-  });
-
-  if (stage) {
-    let startX = 0;
-    let startY = 0;
-    let tracking = false;
-
-    stage.addEventListener('pointerdown', (event) => {
-      if (event.pointerType === 'mouse') return;
-      startX = event.clientX;
-      startY = event.clientY;
-      tracking = true;
-    });
-
-    stage.addEventListener('pointerup', (event) => {
-      if (!tracking) return;
-      tracking = false;
-      const deltaX = event.clientX - startX;
-      const deltaY = event.clientY - startY;
-      if (Math.abs(deltaX) > 42 && Math.abs(deltaX) > Math.abs(deltaY)) {
-        step(deltaX < 0 ? 1 : -1);
-      }
-    });
-
-    stage.addEventListener('pointercancel', () => {
-      tracking = false;
-    });
-  }
-}
-
 // ============ DASHBOARD NAVIGATION ============
 // The admin, vendor, and customer dashboards are dedicated pages. The main
 // storefront only links to them; access is re-verified on each page.
@@ -1891,19 +2450,66 @@ function openAdminDashboard() {
 }
 
 // ============ SEARCH & SORT ============
-document.getElementById('heroSearchBtn')?.addEventListener('click', () => {
-  const query = document.getElementById('heroSearch').value.trim();
-  setProductFilters({search: query});
+function applySearchTerm(term, options = {}) {
+  const search = String(term || '').trim();
+  setProductFilters({...activeFilters, search}, {scroll: options.scroll !== false});
+}
+
+document.getElementById('headerSearchForm')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const term = document.getElementById('headerSearch')?.value || '';
+  applySearchTerm(term);
 });
 
-document.getElementById('heroSearch')?.addEventListener('keypress', (e) => {
-  if (e.key === 'Enter') document.getElementById('heroSearchBtn').click();
+document.getElementById('catalogSearchForm')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const term = document.getElementById('catalogSearch')?.value || '';
+  applySearchTerm(term, {scroll: false});
 });
 
-document.getElementById('sortSelect')?.addEventListener('change', (e) => {
-  currentSort = e.target.value;
+document.getElementById('mobileSearchForm')?.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const term = document.getElementById('mobileSearch')?.value || '';
+  closeMobileMenu();
+  applySearchTerm(term);
+});
+
+document.getElementById('sortSelect')?.addEventListener('change', (event) => {
+  currentSort = event.target.value;
   productLimit = PRODUCT_PAGE_SIZE;
-  renderProducts();
+  setProductFilters({...activeFilters, sort: currentSort}, {scroll: false});
+});
+
+document.getElementById('filterToggle')?.addEventListener('click', () => toggleCatalogFilters());
+
+document.getElementById('filterApply')?.addEventListener('click', () => {
+  applyFiltersFromControls({scroll: false});
+  toggleCatalogFilters(false);
+});
+
+document.getElementById('filterClear')?.addEventListener('click', () => {
+  const search = document.getElementById('catalogSearch');
+  if (search) search.value = '';
+  history.pushState(null, '', '#products');
+  applyProductFilters();
+  toggleCatalogFilters(false);
+});
+
+document.getElementById('filterLocation')?.addEventListener('change', () => {
+  applyFiltersFromControls({scroll: false});
+});
+
+document.getElementById('filterVerified')?.addEventListener('change', () => {
+  applyFiltersFromControls({scroll: false});
+});
+
+['filterMin', 'filterMax'].forEach(id => {
+  document.getElementById(id)?.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      applyFiltersFromControls({scroll: false});
+    }
+  });
 });
 
 // ============ MOBILE MENU ============
@@ -1974,9 +2580,23 @@ document.querySelectorAll('a[href^="#"]').forEach(anchor => {
 
 // ============ INIT ============
 document.addEventListener('DOMContentLoaded', () => {
-  activeFilters = parseProductFilters();
-  setCategoryPanel(false);
-  initHeroSlides();
+  loadWishlist();
+  loadRecentlyViewed();
+  populateFilterLocations();
+  setCategoryPanel(true);
+
+  try {
+    const savedLocation = localStorage.getItem(LOCATION_KEY);
+    if (savedLocation) currentLocation = savedLocation;
+  } catch { }
+
+  const headerLocation = document.getElementById('location-text');
+  if (headerLocation) headerLocation.textContent = currentLocation;
+  const mobileLocation = document.getElementById('mobileLocationName');
+  if (mobileLocation) mobileLocation.textContent = currentLocation;
+  const headerSearch = document.getElementById('headerSearch');
+  if (headerSearch) headerSearch.value = parseProductFilters().search;
+
   loadSession();
   updateAuthUI();
   restoreSession();
@@ -1999,6 +2619,7 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
+  applyProductFilters();
   loadProducts();
   populateRegionSelects();
 
@@ -2010,4 +2631,7 @@ document.addEventListener('DOMContentLoaded', () => {
     e.stopPropagation();
     toggleCart();
   });
+
+  const recentSection = document.getElementById('recently-viewed');
+  if (recentSection) recentSection.hidden = true;
 });

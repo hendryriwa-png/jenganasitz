@@ -65,33 +65,42 @@
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
   <header class="header" id="header">
-    <div class="container">
-      <nav class="nav" role="navigation" aria-label="Main navigation">
+    <div class="header-main">
+      <div class="container header-main-inner">
         <a href="/" class="logo" aria-label="JengaNasi Home">
-          <svg width="40" height="40" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h9v5H3zM3 16h9v2H3zM16 6h5v2h-5zM16 13h5v5h-5z"/><rect x="3" y="3" width="18" height="18" rx="3" stroke="currentColor" stroke-width="2"/></svg>
+          <svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h9v5H3zM3 16h9v2H3zM16 6h5v2h-5zM16 13h5v5h-5z"/><rect x="3" y="3" width="18" height="18" rx="3" stroke="currentColor" stroke-width="2"/></svg>
           <span class="logo-text">Jenga<span class="logo-accent">Nasi</span></span>
         </a>
-        <div class="nav-links" id="navLinks">
-          <a href="#products" class="nav-link" onclick="clearProductFilters(event)">Products</a>
-          <a href="#vendors" class="nav-link">Vendors</a>
-          <a href="#about" class="nav-link">About</a>
-          <a href="#contact" class="nav-link">Contact</a>
-          <div class="nav-links-mobile">
-            <button class="btn btn-outline btn-block" id="mobileAuthBtn" type="button" onclick="openAuthModal()">Sign In</button>
-            <button class="btn btn-primary btn-block" id="mobileVendorBtn" type="button" onclick="openVendorRegistration()">Become a Vendor</button>
-            <button class="btn btn-ghost btn-block" id="mobileSignOutBtn" type="button" style="display:none" onclick="signOutUser()">Sign Out</button>
-          </div>
-        </div>
-        <div class="nav-actions">
-          <button class="btn btn-ghost btn-sm" id="locationBtn" aria-label="Select location">
-            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-            <span class="location-text" id="location-text">Dar es Salaam</span>
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="m6 9 6 6 6-6"/></svg>
+
+        <form class="header-search" id="headerSearchForm" role="search">
+          <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+          <input type="search" id="headerSearch" placeholder="Search cement, steel, roofing, tiles..." autocomplete="off" aria-label="Search construction materials">
+          <button type="submit" class="header-search-submit">Search</button>
+        </form>
+
+        <div class="header-actions">
+          <button class="header-action location-btn" id="locationBtn" type="button" aria-label="Select delivery location" aria-haspopup="dialog">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+            <span class="header-action-copy">
+              <span class="header-action-label">Deliver to</span>
+              <span class="location-text" id="location-text">Dar es Salaam</span>
+            </span>
+            <svg class="location-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>
           </button>
+
+          <button class="header-action icon-action search-quick" id="headerSearchToggle" type="button" onclick="focusCatalogSearch()" aria-label="Search products">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+          </button>
+
+          <button class="header-action icon-action wishlist-action" id="wishlistBtn" type="button" onclick="openWishlist()" aria-label="Wishlist, 0 saved items" aria-haspopup="dialog">
+            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
+            <span class="action-count" id="wishlistCount">0</span>
+          </button>
+
           <div class="dropdown" id="cartDropdown">
-            <button class="dropdown-trigger btn btn-ghost btn-sm" id="cartBtn" aria-label="Shopping cart, 0 items" aria-expanded="false" aria-haspopup="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
-              <span class="cart-count" id="cartCount">0</span>
+            <button class="header-action icon-action dropdown-trigger" id="cartBtn" aria-label="Shopping cart, 0 items" aria-expanded="false" aria-haspopup="true">
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+              <span class="action-count cart-count" id="cartCount">0</span>
             </button>
             <div class="dropdown-menu" id="cartMenu" role="menu">
               <div class="cart-empty" id="cartEmpty"><svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg><p>Your cart is empty</p><button class="btn btn-primary btn-sm" onclick="scrollToProducts()">Start Shopping</button></div>
@@ -99,13 +108,14 @@
               <div class="cart-footer" id="cartFooter" style="display:none"><div class="cart-total"><span>Total</span><span class="cart-total-amount" id="cartTotalAmount">TSh 0</span></div><button class="btn btn-primary btn-block" onclick="closeCart();openCheckout()">Proceed to Checkout</button></div>
             </div>
           </div>
-          <button class="btn btn-ghost btn-sm auth-btn" id="authBtn" aria-label="Sign in or create account" aria-haspopup="dialog" onclick="openAuthModal()">
+
+          <button class="header-action account-action auth-btn" id="authBtn" aria-label="Sign in or create account" aria-haspopup="dialog" onclick="openAuthModal()">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
             <span class="auth-btn-label">Sign In</span>
           </button>
-          <button class="btn btn-primary btn-sm" id="vendorBtn" onclick="openVendorRegistration()">Become a Vendor</button>
+
           <div class="dropdown user-menu" id="userMenu" style="display:none">
-            <button class="dropdown-trigger btn btn-ghost btn-sm" id="userMenuBtn" aria-label="Account menu" aria-haspopup="true" aria-expanded="false">
+            <button class="dropdown-trigger header-action account-action" id="userMenuBtn" aria-label="Account menu" aria-haspopup="true" aria-expanded="false">
               <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
               <span id="userName">Account</span>
             </button>
@@ -114,122 +124,87 @@
               <button type="button" class="dropdown-item" role="menuitem" onclick="signOutUser()">Sign Out</button>
             </div>
           </div>
+
+          <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle menu" aria-expanded="false" aria-controls="navLinks">
+            <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+          </button>
         </div>
-        <button class="mobile-menu-btn" id="mobileMenuBtn" aria-label="Toggle menu" aria-expanded="false" aria-controls="navLinks">
-          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/></svg>
+      </div>
+    </div>
+
+    <div class="header-subnav">
+      <div class="container header-subnav-inner">
+        <nav class="nav-links" id="navLinks" aria-label="Shopping navigation">
+          <a href="#home" class="nav-link">Home</a>
+          <a href="#products" class="nav-link" onclick="clearProductFilters(event)">Shop Materials</a>
+          <a href="#categories" class="nav-link" onclick="openCategoriesSection(event)">Categories</a>
+          <a href="#vendors" class="nav-link">Find Suppliers</a>
+          <a href="#about" class="nav-link">How It Works</a>
+
+          <div class="nav-links-mobile">
+            <form class="mobile-search-form" id="mobileSearchForm" role="search">
+              <input type="search" id="mobileSearch" placeholder="Search construction materials..." aria-label="Search products" autocomplete="off">
+              <button type="submit" class="btn btn-primary">Search</button>
+            </form>
+            <button class="mobile-location-row" type="button" onclick="closeMobileMenu();openLocationModal()">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
+              <span>Deliver to <strong id="mobileLocationName">Dar es Salaam</strong></span>
+            </button>
+            <button class="btn btn-outline btn-block" id="mobileWishlistBtn" type="button" onclick="openWishlist()">Wishlist (<span id="mobileWishlistCount">0</span>)</button>
+            <button class="btn btn-outline btn-block" id="mobileAuthBtn" type="button" onclick="openAuthModal()">Sign In</button>
+            <button class="btn btn-primary btn-block" id="mobileVendorBtn" type="button" onclick="openVendorRegistration()">Become a Supplier</button>
+            <button class="btn btn-ghost btn-block" id="mobileSignOutBtn" type="button" style="display:none" onclick="signOutUser()">Sign Out</button>
+          </div>
+        </nav>
+        <button class="header-supplier-link" type="button" onclick="openVendorRegistration()">
+          Become a Supplier
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
         </button>
-      </nav>
-      <div class="mobile-location-bar" id="mobileLocationBar">
-        <div class="location-info">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 10c0 7-9 13-9 13S3 17 3 10a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>
-          <span class="location-name" id="mobileLocationName">Dar es Salaam</span>
-        </div>
-        <button class="btn btn-outline btn-sm" onclick="openLocationModal()">Change</button>
       </div>
     </div>
   </header>
 
   <main id="main-content" tabindex="-1">
-    <section class="hero" id="home" aria-labelledby="hero-title">
-      <div class="container">
-        <div class="hero-content">
-          <div class="hero-copy">
-            <div class="hero-badge">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
-              <span id="heroBadgeText">Verified suppliers across Tanzania</span>
-            </div>
-            <h1 id="hero-title" class="hero-title">Build Better with <span class="hero-accent">JengaNasi</span></h1>
-            <p class="hero-subtitle">Compare real prices from verified Tanzanian suppliers, order construction materials, and arrange delivery to your site.</p>
-            <div class="hero-search" role="search">
-              <div class="search-input-wrapper">
-                <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
-                <input type="search" id="heroSearch" placeholder="Search cement, steel, roofing, tiles..." autocomplete="off" aria-label="Search products">
-              </div>
-              <button class="btn btn-primary btn-lg" id="heroSearchBtn">Search</button>
-            </div>
+    <section class="hero hero-marketplace" id="home" aria-labelledby="hero-title">
+      <div class="hero-media" aria-hidden="true">
+        <img src="https://images.unsplash.com/photo-1541888946425-d81bb19240f5?w=1800&q=80&auto=format&fit=crop" alt="" width="1800" height="1100" fetchpriority="high" decoding="async">
+      </div>
+      <div class="hero-scrim" aria-hidden="true"></div>
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <p class="hero-eyebrow"><span class="hero-eyebrow-dot" aria-hidden="true"></span>Tanzania's construction materials marketplace</p>
+          <h1 id="hero-title" class="hero-title">
+            <span>BUILD SMARTER.</span>
+            <span>BUY BETTER.</span>
+            <span>BUILD WITH <span class="hero-accent">JENGANASI.</span></span>
+          </h1>
+          <p class="hero-subtitle">Discover, compare and purchase quality construction materials from trusted suppliers across Tanzania.</p>
+          <div class="hero-actions">
+            <button type="button" class="btn btn-primary btn-lg hero-cta" onclick="scrollToProducts()">
+              Explore Materials
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg>
+            </button>
+            <button type="button" class="btn btn-hero-outline btn-lg" onclick="openVendorRegistration()">Become a Supplier</button>
           </div>
-
-          <div class="hero-spotlight" id="heroSpotlight" role="region" aria-roledescription="carousel" aria-label="Featured construction materials">
-            <div class="hero-slides" id="heroSlides">
-              <div class="hero-slide is-active" role="group" aria-roledescription="slide" aria-label="1 of 4">
-                <img src="https://images.unsplash.com/photo-1773394089934-3e29f2a3d6a9?w=900&q=75&auto=format&fit=crop" alt="Stacked cement bags ready for delivery" width="800" height="1200" loading="eager" fetchpriority="high" decoding="async">
-                <div class="hero-slide-shade" aria-hidden="true"></div>
-                <div class="hero-slide-top">
-                  <span class="hero-slide-tag"><span class="hero-slide-dot" aria-hidden="true"></span>Cement &amp; concrete</span>
-                  <span class="hero-slide-index" aria-hidden="true">01 / 04</span>
-                </div>
-                <div class="hero-slide-copy">
-                  <h2>Strong starts, honest prices.</h2>
-                  <p>Trusted cement, blocks, and aggregates near your site.</p>
-                  <button class="hero-slide-cta" type="button" onclick="filterByCategory('cement')">Shop cement <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
-                </div>
-              </div>
-
-              <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="2 of 4" aria-hidden="true" inert>
-                <img src="https://images.unsplash.com/photo-1530863506128-dc9eb5c3e0fc?w=900&q=75&auto=format&fit=crop" alt="Steel rebar on a construction site" width="800" height="533" loading="lazy" decoding="async">
-                <div class="hero-slide-shade" aria-hidden="true"></div>
-                <div class="hero-slide-top">
-                  <span class="hero-slide-tag"><span class="hero-slide-dot" aria-hidden="true"></span>Steel &amp; rebar</span>
-                  <span class="hero-slide-index" aria-hidden="true">02 / 04</span>
-                </div>
-                <div class="hero-slide-copy">
-                  <h2>Steel that holds the line.</h2>
-                  <p>Quality rebar and structural steel at clear prices.</p>
-                  <button class="hero-slide-cta" type="button" onclick="filterByCategory('steel')">Shop steel <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
-                </div>
-              </div>
-
-              <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="3 of 4" aria-hidden="true" inert>
-                <img src="https://images.unsplash.com/photo-1673645652350-6a4c31c1c78f?w=900&q=75&auto=format&fit=crop" alt="Dark corrugated roofing sheets" width="800" height="1200" loading="lazy" decoding="async">
-                <div class="hero-slide-shade" aria-hidden="true"></div>
-                <div class="hero-slide-top">
-                  <span class="hero-slide-tag"><span class="hero-slide-dot" aria-hidden="true"></span>Roofing &amp; sheets</span>
-                  <span class="hero-slide-index" aria-hidden="true">03 / 04</span>
-                </div>
-                <div class="hero-slide-copy">
-                  <h2>Cover every square metre.</h2>
-                  <p>Durable sheets and tiles delivered across Tanzania.</p>
-                  <button class="hero-slide-cta" type="button" onclick="filterByCategory('roofing')">Shop roofing <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
-                </div>
-              </div>
-
-              <div class="hero-slide" role="group" aria-roledescription="slide" aria-label="4 of 4" aria-hidden="true" inert>
-                <img src="https://images.unsplash.com/photo-1600566752355-35792bedcfea?w=900&q=75&auto=format&fit=crop" alt="Modern bathroom finished with large-format tiles" width="800" height="1200" loading="lazy" decoding="async">
-                <div class="hero-slide-shade" aria-hidden="true"></div>
-                <div class="hero-slide-top">
-                  <span class="hero-slide-tag"><span class="hero-slide-dot" aria-hidden="true"></span>Tiles &amp; finishes</span>
-                  <span class="hero-slide-index" aria-hidden="true">04 / 04</span>
-                </div>
-                <div class="hero-slide-copy">
-                  <h2>Finishes that elevate.</h2>
-                  <p>Tiles, paint, and fittings to finish your build.</p>
-                  <button class="hero-slide-cta" type="button" onclick="filterByCategory('tiles')">Shop tiles <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m13 6 6 6-6 6"/></svg></button>
-                </div>
-              </div>
-            </div>
-
-            <div class="hero-slider-bar">
-              <div class="hero-progress" id="heroProgress" role="group" aria-label="Choose a slide">
-                <button type="button" class="hero-progress-btn is-active" aria-label="Show cement and concrete" aria-current="true"><span aria-hidden="true"></span></button>
-                <button type="button" class="hero-progress-btn" aria-label="Show steel and rebar"><span aria-hidden="true"></span></button>
-                <button type="button" class="hero-progress-btn" aria-label="Show roofing and sheets"><span aria-hidden="true"></span></button>
-                <button type="button" class="hero-progress-btn" aria-label="Show tiles and finishes"><span aria-hidden="true"></span></button>
-              </div>
-            </div>
-          </div>
-
-          <div class="hero-meta">
-            <div class="hero-stats">
-              <div class="stat"><span class="stat-value" id="statVendors">—</span><span class="stat-label">Verified Vendors</span></div>
-              <div class="stat"><span class="stat-value" id="statProducts">—</span><span class="stat-label">Products Listed</span></div>
-              <div class="stat"><span class="stat-value" id="statCategories">12</span><span class="stat-label">Categories</span></div>
-              <div class="stat"><span class="stat-value" id="statRegions">—</span><span class="stat-label">Regions Covered</span></div>
-            </div>
-            <div class="hero-trust" id="heroTrust" role="group" aria-label="Featured vendors">
-              <span class="hero-trust-label">Featured vendors</span>
-              <div class="hero-trust-logos" id="heroTrustLogos" aria-hidden="true"></div>
-            </div>
-          </div>
+          <ul class="hero-trust-strip" aria-label="Why buy with JengaNasi">
+            <li>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              Verified suppliers
+            </li>
+            <li>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.59 13.41 13.42 20.58a2 2 0 0 1-2.83 0L2 12V2h10l8.59 8.59a2 2 0 0 1 0 2.82Z"/><circle cx="7" cy="7" r="1.2"/></svg>
+              Competitive prices
+            </li>
+            <li>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M1 3h15v13H1z"/><path d="M16 8h4l3 3v5h-7z"/><circle cx="5.5" cy="18.5" r="2.5"/><circle cx="18.5" cy="18.5" r="2.5"/></svg>
+              Convenient delivery
+            </li>
+            <li>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="m9 12 2 2 4-4"/></svg>
+              Trusted marketplace
+            </li>
+          </ul>
+          <p class="hero-live-note" id="heroLiveNote">Live prices from verified suppliers across Tanzania</p>
         </div>
       </div>
     </section>
@@ -238,43 +213,110 @@
       <div class="container">
         <header class="section-header">
           <div class="section-header-content">
+            <p class="section-kicker">Browse the catalogue</p>
             <h2 id="categories-title" class="section-title">Shop by Category</h2>
-            <p class="section-subtitle">Find the right materials for your project</p>
+            <p class="section-subtitle">Find the right materials for every stage of your build</p>
           </div>
           <div class="section-actions">
-            <button type="button" class="btn btn-outline category-toggle" id="categoryToggle" aria-expanded="false" aria-controls="categoriesGrid" onclick="toggleCategories()">
-              <span class="category-toggle-label">Browse categories</span>
+            <button type="button" class="btn btn-outline category-toggle" id="categoryToggle" aria-expanded="true" aria-controls="categoriesGrid" onclick="toggleCategories()">
+              <span class="category-toggle-label">Hide categories</span>
               <svg class="category-toggle-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
             </button>
           </div>
         </header>
-        <div class="categories-grid" id="categoriesGrid" hidden></div>
+        <div class="categories-grid" id="categoriesGrid"></div>
       </div>
     </section>
 
-    <section class="featured-products" id="products" aria-labelledby="products-title">
+    <section class="featured-products catalog-section" id="products" aria-labelledby="products-title">
       <div class="container">
         <header class="section-header">
           <div class="section-header-content">
-            <h2 id="products-title" class="section-title">Featured Products</h2>
-            <p class="section-subtitle" id="productsSubtitle" aria-live="polite">Top-rated materials from verified vendors</p>
+            <p class="section-kicker">The marketplace</p>
+            <h2 id="products-title" class="section-title">Shop Construction Materials</h2>
+            <p class="section-subtitle" id="productsSubtitle" aria-live="polite">Compare prices from verified suppliers across Tanzania</p>
           </div>
           <div class="section-actions">
-            <select class="dropdown-trigger" id="sortSelect" aria-label="Sort products">
-              <option value="featured">Featured</option>
-              <option value="price-asc">Price: Low to High</option>
-              <option value="price-desc">Price: High to Low</option>
-              <option value="rating">Highest Rated</option>
-              <option value="newest">Newest</option>
-            </select>
-            <a href="#products" class="btn btn-ghost" onclick="clearProductFilters(event)">Clear filters</a>
+            <a href="#products" class="btn btn-ghost" id="clearAllFilters" onclick="clearProductFilters(event)" hidden>Clear all</a>
           </div>
         </header>
+
+        <div class="catalog-toolbar">
+          <form class="catalog-search" id="catalogSearchForm" role="search">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+            <input type="search" id="catalogSearch" placeholder="Search cement, steel, roofing, tiles..." autocomplete="off" aria-label="Search products">
+            <button type="submit" class="btn btn-primary">Search</button>
+          </form>
+          <div class="catalog-toolbar-actions">
+            <button type="button" class="btn btn-outline filter-toggle" id="filterToggle" aria-expanded="false" aria-controls="catalogFilters">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16"/><path d="M7 12h10"/><path d="M10 18h4"/></svg>
+              Filters
+              <span class="filter-count" id="filterCount" hidden>0</span>
+            </button>
+            <label class="sort-control" for="sortSelect">
+              <span>Sort by</span>
+              <select id="sortSelect">
+                <option value="featured">Recommended</option>
+                <option value="price-asc">Price: Cheapest</option>
+                <option value="price-desc">Price: Highest</option>
+                <option value="rating">Highest Rated</option>
+                <option value="newest">Newest</option>
+              </select>
+            </label>
+          </div>
+        </div>
+
+        <div class="catalog-filters" id="catalogFilters">
+          <label class="filter-field" for="filterLocation">
+            <span>Location</span>
+            <select id="filterLocation">
+              <option value="">All Tanzania</option>
+            </select>
+          </label>
+          <label class="filter-field" for="filterMin">
+            <span>Min price (TZS)</span>
+            <input type="number" id="filterMin" inputmode="numeric" min="0" step="1000" placeholder="0">
+          </label>
+          <label class="filter-field" for="filterMax">
+            <span>Max price (TZS)</span>
+            <input type="number" id="filterMax" inputmode="numeric" min="0" step="1000" placeholder="Any">
+          </label>
+          <label class="filter-check" for="filterVerified">
+            <input type="checkbox" id="filterVerified">
+            <span>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"/><polyline points="22 4 12 14.01 9 11.01"/></svg>
+              Verified suppliers only
+            </span>
+          </label>
+          <div class="filter-actions">
+            <button type="button" class="btn btn-primary" id="filterApply">Apply filters</button>
+            <button type="button" class="btn btn-ghost" id="filterClear">Reset</button>
+          </div>
+        </div>
+
+        <div class="catalog-active" id="activeFilterChips" aria-label="Active filters" hidden></div>
+
         <div class="products-grid" id="productsGrid"></div>
         <div class="load-more-wrap" id="loadMoreWrap" hidden>
           <p class="load-more-meta" id="loadMoreMeta" aria-live="polite"></p>
           <button type="button" class="btn btn-outline btn-lg" id="loadMoreBtn" onclick="loadMoreProducts()">Load more products</button>
         </div>
+      </div>
+    </section>
+
+    <section class="recently-viewed" id="recently-viewed" aria-labelledby="recent-title" hidden>
+      <div class="container">
+        <header class="section-header">
+          <div class="section-header-content">
+            <p class="section-kicker">Pick up where you left off</p>
+            <h2 id="recent-title" class="section-title">Recently Viewed</h2>
+            <p class="section-subtitle">Materials you opened recently</p>
+          </div>
+          <div class="section-actions">
+            <button type="button" class="btn btn-ghost" onclick="clearRecentlyViewed()">Clear history</button>
+          </div>
+        </header>
+        <div class="recent-rail" id="recentRail"></div>
       </div>
     </section>
 
@@ -581,6 +623,69 @@
   <div class="modal-overlay" id="checkoutModal" role="dialog" aria-modal="true" aria-labelledby="checkoutTitle">
     <div class="modal-box" style="max-width:600px"><div class="modal-header"><h2 class="modal-title" id="checkoutTitle">Checkout</h2><button class="modal-close" onclick="closeModal('checkoutModal')" aria-label="Close checkout"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></button></div><div class="modal-body" id="checkoutContent"></div></div>
   </div>
+
+  <!-- Compare Prices Modal -->
+  <div class="modal-overlay" id="compareModal" role="dialog" aria-modal="true" aria-labelledby="compareTitle">
+    <div class="modal-box compare-modal-box">
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">Supplier price comparison</p>
+          <h2 class="modal-title" id="compareTitle">Compare prices</h2>
+        </div>
+        <button class="modal-close" onclick="closeModal('compareModal')" aria-label="Close price comparison">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </div>
+      <div class="modal-body" id="compareContent"></div>
+    </div>
+  </div>
+
+  <!-- Wishlist Drawer -->
+  <div class="drawer-overlay" id="wishlistOverlay" hidden>
+    <aside class="wishlist-drawer" role="dialog" aria-modal="true" aria-labelledby="wishlistTitle">
+      <header class="drawer-header">
+        <div>
+          <p class="modal-kicker">Saved for later</p>
+          <h2 class="modal-title" id="wishlistTitle">Your Wishlist</h2>
+        </div>
+        <button class="modal-close" type="button" onclick="closeWishlist()" aria-label="Close wishlist">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>
+      </header>
+      <div class="drawer-body" id="wishlistItems"></div>
+      <footer class="drawer-footer" id="wishlistFooter" hidden>
+        <p><span id="wishlistItemCount">0</span> saved item<span id="wishlistItemPlural">s</span></p>
+        <button type="button" class="btn btn-primary btn-block" onclick="addAllWishlistToCart()">Add all to cart</button>
+      </footer>
+    </aside>
+  </div>
+
+  <!-- Mobile Bottom Navigation -->
+  <nav class="mobile-bottom-nav" aria-label="Quick navigation">
+    <a href="#home" class="bottom-nav-link">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+      <span>Home</span>
+    </a>
+    <a href="#products" class="bottom-nav-link" onclick="focusCatalogSearch(event)">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg>
+      <span>Shop</span>
+    </a>
+    <a href="#categories" class="bottom-nav-link" onclick="openCategoriesSection(event)">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+      <span>Categories</span>
+    </a>
+    <button type="button" class="bottom-nav-link" onclick="toggleCart()">
+      <span class="bottom-nav-icon">
+        <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="21" r="1"/><circle cx="20" cy="21" r="1"/><path d="M1 1h4l2.68 13.39a2 2 0 0 0 2 1.61h9.72a2 2 0 0 0 2-1.61L23 6H6"/></svg>
+        <span class="bottom-nav-count" id="bottomCartCount">0</span>
+      </span>
+      <span>Cart</span>
+    </button>
+    <button type="button" class="bottom-nav-link" onclick="openAccountDashboard()">
+      <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+      <span>Account</span>
+    </button>
+  </nav>
 
   <!-- Toast Container -->
   <div class="toast-container" id="toastContainer" aria-live="polite" aria-atomic="true"></div>
