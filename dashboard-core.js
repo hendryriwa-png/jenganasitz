@@ -223,6 +223,37 @@
     });
   }
 
+  const UPLOAD_RETRY_MS = 5 * 60 * 1000;
+  const INLINE_FALLBACK = {
+    avatars: { width: 160, quality: 0.62, chars: 6000 },
+    products: { width: 720, quality: 0.68, chars: 150000 },
+    stores: { width: 640, quality: 0.68, chars: 120000 },
+    site: { width: 960, quality: 0.7, chars: 160000 },
+    media: { width: 720, quality: 0.68, chars: 120000 }
+  };
+  const uploadAvailability = { server: null, storage: null, retryAt: 0 };
+
+  function resetUploadAvailabilityIfNeeded() {
+    if (uploadAvailability.retryAt && Date.now() >= uploadAvailability.retryAt) {
+      uploadAvailability.server = null;
+      uploadAvailability.storage = null;
+      uploadAvailability.retryAt = 0;
+    }
+  }
+
+  function markUploadUnavailable(kind) {
+    uploadAvailability[kind] = false;
+    if (uploadAvailability.server === false && uploadAvailability.storage === false) {
+      uploadAvailability.retryAt = Date.now() + UPLOAD_RETRY_MS;
+    }
+  }
+
+  function uploadRejection(message) {
+    const error = new Error(message || 'The image could not be uploaded.');
+    error.uploadRejected = true;
+    return error;
+  }
+
   async function uploadImage(file, options) {
     const settings = Object.assign({
       folder: 'media',
@@ -233,83 +264,113 @@
 
     const compressed = await compressImage(file, settings);
     const folder = String(settings.folder || 'media').replace(/[^a-z0-9-]/gi, '').slice(0, 40) || 'media';
+    const fallback = INLINE_FALLBACK[folder] || INLINE_FALLBACK.media;
     let publicUrl = compressed.dataUrl;
     let storagePath = '';
     let stored = false;
 
-    if (client && state.user && state.user.id) {
-      // Prefer the server upload endpoint. It keeps the service key off the
-      // client and works even while Storage RLS policies are being applied.
+    resetUploadAvailabilityIfNeeded();
+
+    if (client) {
+      let session = null;
       try {
-        const { data: sessionData } = await client.auth.getSession();
-        const token = sessionData && sessionData.session && sessionData.session.access_token;
-        if (token) {
-          const response = await fetch('/api/upload', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              Authorization: `Bearer ${token}`
-            },
-            body: JSON.stringify({ image: compressed.dataUrl, folder })
-          });
-          if (response.ok) {
-            const payload = await response.json();
-            if (payload && payload.url) {
-              publicUrl = payload.url;
-              storagePath = payload.path || '';
-              stored = true;
-            }
-          } else if (![404, 503].includes(response.status)) {
-            console.warn('Server image upload was rejected:', response.status);
-          }
-        }
+        const { data } = await client.auth.getSession();
+        session = data && data.session ? data.session : null;
       } catch (error) {
-        console.warn('Server image upload unavailable:', error.message || error);
+        session = null;
       }
 
-      if (!stored) {
-        try {
-          const path = `${state.user.id}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 9)}.jpg`;
-          const { error } = await client.storage
-            .from('site-media')
-            .upload(path, dataUrlToBlob(compressed.dataUrl), {
-              contentType: 'image/jpeg',
-              cacheControl: '31536000',
-              upsert: false
+      const userId = (state.user && state.user.id) || (session && session.user && session.user.id) || '';
+      const token = session && session.access_token;
+
+      if (userId) {
+        // 1. The server endpoint is preferred when it is configured: the
+        //    service key stays on the server and the upload is validated.
+        if (token && uploadAvailability.server !== false) {
+          try {
+            const response = await fetch('/api/upload', {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${token}`
+              },
+              body: JSON.stringify({ image: compressed.dataUrl, folder })
             });
-          if (error) throw error;
-          const { data } = client.storage.from('site-media').getPublicUrl(path);
-          if (!data || !data.publicUrl) throw new Error('The image URL could not be created.');
-          publicUrl = data.publicUrl;
-          storagePath = path;
-          stored = true;
-        } catch (error) {
-          // Storage policies can lag behind the app. A compressed inline image
-          // keeps device uploads working until the bucket policies are applied.
-          // Avatars get a much smaller fallback because the URL is stored in
-          // auth metadata.
-          if (settings.fallbackMaxWidth || settings.fallbackMaxChars) {
-            try {
-              const compact = await compressImage(file, {
-                maxWidth: settings.fallbackMaxWidth || settings.maxWidth,
-                maxHeight: settings.fallbackMaxWidth || settings.maxHeight,
-                quality: settings.fallbackQuality || 0.62,
-                maxChars: settings.fallbackMaxChars || 8000
-              });
-              publicUrl = compact.dataUrl;
-            } catch (fallbackError) {
-              console.warn('Inline image fallback failed:', fallbackError.message || fallbackError);
+            if (response.ok) {
+              const payload = await response.json();
+              if (payload && payload.url) {
+                publicUrl = payload.url;
+                storagePath = payload.path || '';
+                stored = true;
+                uploadAvailability.server = true;
+              }
+            } else if (response.status === 400 || response.status === 413) {
+              let message = 'The image could not be uploaded.';
+              try {
+                const payload = await response.json();
+                if (payload && payload.error) message = payload.error;
+              } catch (error) {
+                // Keep the generic message.
+              }
+              throw uploadRejection(message);
+            } else if (response.status === 404 || response.status === 503) {
+              markUploadUnavailable('server');
+            } else if (response.status === 401) {
+              // The endpoint exists; the session simply needs to be refreshed.
+              uploadAvailability.server = true;
             }
+          } catch (error) {
+            if (error && error.uploadRejected) throw error;
+            markUploadUnavailable('server');
           }
-          console.warn('Image upload fell back to an inline image:', error.message || error);
         }
+
+        // 2. Direct Supabase Storage works whenever the bucket policies are
+        //    applied. It avoids sending the image through Vercel at all.
+        if (!stored && uploadAvailability.storage !== false) {
+          try {
+            const path = `${userId}/${folder}/${Date.now()}-${Math.random().toString(36).slice(2, 9)}.jpg`;
+            const { error } = await client.storage
+              .from('site-media')
+              .upload(path, dataUrlToBlob(compressed.dataUrl), {
+                contentType: 'image/jpeg',
+                cacheControl: '31536000',
+                upsert: false
+              });
+            if (error) throw error;
+            const { data } = client.storage.from('site-media').getPublicUrl(path);
+            if (!data || !data.publicUrl) throw new Error('The image URL could not be created.');
+            publicUrl = data.publicUrl;
+            storagePath = path;
+            stored = true;
+            uploadAvailability.storage = true;
+          } catch (error) {
+            markUploadUnavailable('storage');
+          }
+        }
+      }
+    }
+
+    // 3. Inline fallback. It keeps uploads working on day one and is sized
+    //    per folder so catalogue rows and auth metadata stay reasonable.
+    if (!stored) {
+      try {
+        const compact = await compressImage(file, {
+          maxWidth: Number(settings.fallbackMaxWidth) || fallback.width,
+          maxHeight: Number(settings.fallbackMaxHeight) || Number(settings.fallbackMaxWidth) || fallback.width,
+          quality: Number(settings.fallbackQuality) || fallback.quality,
+          maxChars: Number(settings.fallbackMaxChars) || fallback.chars
+        });
+        publicUrl = compact.dataUrl;
+      } catch (error) {
+        // The already-compressed image is still a valid fallback.
       }
     }
 
     return {
       url: publicUrl,
       path: storagePath,
-      inline: !storagePath,
+      inline: !stored,
       width: compressed.width,
       height: compressed.height,
       bytes: compressed.bytes,
