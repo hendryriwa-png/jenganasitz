@@ -426,7 +426,9 @@ async function restoreSession() {
       saveSession(profile);
       updateAuthUI();
     } else {
-      await _supabase.auth.signOut();
+      // The account no longer exists, so only clear the local token. A global
+      // sign-out would call /auth/v1/logout with a dead JWT and return 403.
+      await _supabase.auth.signOut({ scope: 'local' });
       clearSession();
     }
   } catch (e) {
