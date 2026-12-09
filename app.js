@@ -66,6 +66,10 @@ let recentlyViewed = [];
 let lastWishlistTrigger = null;
 const WISHLIST_KEY = 'jenganasi_wishlist';
 const RECENT_KEY = 'jenganasi_recent';
+let paymentMethods = [];
+let paymentMethodsLoaded = false;
+let paymentMethodsPromise = null;
+let lastCheckoutPayment = '';
 
 // ============ UTILITY FUNCTIONS ============
 function formatPrice(amount) {
@@ -942,7 +946,85 @@ document.addEventListener('click', (e) => {
 });
 
 // ============ CHECKOUT ============
-function openCheckout() {
+function fallbackPaymentMethods() {
+  return [{
+    method: 'cash_on_delivery',
+    label: 'Cash on delivery',
+    instructions: 'Pay the vendor in cash when your order is delivered.',
+    collects_to_platform: false,
+    sort_order: 0
+  }];
+}
+
+async function loadPaymentMethods(force = false) {
+  if (!_supabase) return checkoutPaymentMethods();
+  if (paymentMethodsPromise && !force) return paymentMethodsPromise;
+  paymentMethodsPromise = (async () => {
+    try {
+      const {data, error} = await _supabase
+        .from('payment_accounts')
+        .select('method,label,account_name,account_number,instructions,collects_to_platform,sort_order')
+        .eq('active', true)
+        .order('sort_order', {ascending: true});
+      if (error) throw error;
+      paymentMethods = (Array.isArray(data) ? data : [])
+        .filter(item => item && item.method)
+        .sort((a, b) => (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+      paymentMethodsLoaded = true;
+      return paymentMethods;
+    } catch (error) {
+      console.warn('Payment methods could not be loaded:', error?.message || error);
+      return paymentMethods;
+    } finally {
+      paymentMethodsPromise = null;
+    }
+  })();
+  return paymentMethodsPromise;
+}
+
+function checkoutPaymentMethods() {
+  return paymentMethodsLoaded ? paymentMethods : fallbackPaymentMethods();
+}
+
+function paymentMethodDescription(method) {
+  if (!method) return '';
+  return method.collects_to_platform
+    ? 'Pay JengaNasi now. The vendor is paid after delivery.'
+    : 'Pay the vendor when your order arrives.';
+}
+
+function paymentDetailHtml(method) {
+  if (!method) {
+    return '<div class="payment-instructions is-empty"><strong>No payment methods available</strong><p>Please contact JengaNasi support before placing this order.</p></div>';
+  }
+
+  if (!method.collects_to_platform) {
+    return `<div class="payment-instructions">
+      <strong>${esc(method.label || 'Cash on delivery')}</strong>
+      <p>${esc(method.instructions || 'Pay the vendor in cash when your order is delivered.')}</p>
+    </div>`;
+  }
+
+  const rows = [];
+  if (method.account_name) rows.push(`<div><span>Account name</span><strong>${esc(method.account_name)}</strong></div>`);
+  if (method.account_number) rows.push(`<div><span>Account number</span><strong class="mono">${esc(method.account_number)}</strong></div>`);
+  const configured = rows.length === 2;
+
+  return `<div class="payment-instructions">
+    <strong>Pay to ${esc(method.label || 'JengaNasi')}</strong>
+    ${configured ? `<div class="payment-account">${rows.join('')}</div>` : '<p class="payment-warning">This method is still being configured. Please choose another method or contact support.</p>'}
+    <p>${esc(method.instructions || 'Send the order total, then submit the transaction reference after checkout. JengaNasi verifies the payment before the vendor delivers.')}</p>
+  </div>`;
+}
+
+function updatePaymentDetail(methodName) {
+  const method = checkoutPaymentMethods().find(item => item.method === methodName);
+  lastCheckoutPayment = method ? method.method : '';
+  const detail = document.getElementById('paymentMethodDetail');
+  if (detail) detail.innerHTML = paymentDetailHtml(method);
+}
+
+async function openCheckout() {
   if (USE_DEMO_PRODUCTS) {
     showToast('This is a demo catalogue. Checkout is disabled — browse the live catalogue to place an order.', 'info', 6000);
     return;
@@ -959,6 +1041,11 @@ function openCheckout() {
   }
   closeCart();
   openModal('checkoutModal');
+  const content = document.getElementById('checkoutContent');
+  if (content) {
+    content.innerHTML = '<div class="checkout-loading" role="status" aria-live="polite"><span class="checkout-spinner" aria-hidden="true"></span><p>Loading payment options…</p></div>';
+  }
+  await loadPaymentMethods(true);
   renderCheckout();
 }
 
@@ -994,6 +1081,13 @@ function renderCheckout() {
 
   const regionOptions = REGIONS.map(region => `<option value="${esc(region)}"${region === currentLocation ? ' selected' : ''}>${esc(region)}</option>`).join('');
   const phone = currentUser?.phone || '';
+  const methods = checkoutPaymentMethods();
+  const selected = methods.find(method => method.method === lastCheckoutPayment)
+    || methods.find(method => method.method === 'cash_on_delivery')
+    || methods[0]
+    || null;
+  lastCheckoutPayment = selected ? selected.method : '';
+  const noMethods = methods.length === 0;
 
   content.innerHTML = `
     <form id="checkoutForm" onsubmit="placeOrder(event)" novalidate>
@@ -1016,7 +1110,7 @@ function renderCheckout() {
           </div>`).join('')}
       </div>
       <div class="cart-total"><span>Order subtotal</span><span class="cart-total-amount">${formatPrice(total)}</span></div>
-      <p class="checkout-note">Delivery is arranged directly with each vendor after you order. Pay cash or M-Pesa on delivery.</p>
+      <p class="checkout-note">Delivery is arranged directly with each vendor after you order. Online payments go to JengaNasi, and the vendor is paid after delivery.</p>
 
       <div class="input-group">
         <label for="checkoutAddress">Delivery address</label>
@@ -1035,20 +1129,38 @@ function renderCheckout() {
         </div>
       </div>
       <div class="input-group">
-        <label>Payment on delivery</label>
-        <div class="payment-options">
-          <label class="payment-option"><input type="radio" name="payment" value="cash_on_delivery" checked><span>Cash on delivery</span></label>
-          <label class="payment-option"><input type="radio" name="payment" value="mpesa_on_delivery"><span>M-Pesa on delivery</span></label>
-        </div>
+        <label id="checkoutPaymentLabel">Payment method</label>
+        ${noMethods
+          ? '<p class="payment-warning">No payment methods are available right now. Please contact JengaNasi support before ordering.</p>'
+          : `<div class="payment-options" role="radiogroup" aria-labelledby="checkoutPaymentLabel">
+              ${methods.map(method => `
+                <label class="payment-option">
+                  <input type="radio" name="payment" value="${esc(method.method)}"${method.method === selected.method ? ' checked' : ''}>
+                  <span class="payment-option-copy">
+                    <strong>${esc(method.label || method.method)}</strong>
+                    <small>${esc(paymentMethodDescription(method))}</small>
+                  </span>
+                </label>`).join('')}
+            </div>`}
+        <div id="paymentMethodDetail" class="payment-method-detail">${paymentDetailHtml(selected)}</div>
       </div>
-      <button type="submit" class="btn btn-primary btn-lg btn-block">Place order · ${formatPrice(total)}</button>
+      <button type="submit" class="btn btn-primary btn-lg btn-block" id="placeOrderBtn"${noMethods ? ' disabled' : ''}>Place order · ${formatPrice(total)}</button>
       <p class="checkout-fineprint">By placing this order you agree to the <a href="legal.html#terms" target="_blank" rel="noopener">terms of sale</a>.</p>
     </form>`;
+
+  const form = document.getElementById('checkoutForm');
+  if (form) {
+    form.addEventListener('change', event => {
+      if (event.target && event.target.name === 'payment') {
+        updatePaymentDetail(event.target.value);
+      }
+    });
+  }
 }
 
 function friendlyOrderError(error) {
   const message = String(error?.message || error || '');
-  const cleaned = message.replace(/^place_marketplace_order:\s*/i, '');
+  const cleaned = message.replace(/^(place_marketplace_order|submit_order_payment):\s*/i, '');
   return cleaned || 'We could not place your order. Please try again.';
 }
 
@@ -1076,8 +1188,17 @@ async function placeOrder(event) {
   const phone = fieldValue('phone').trim();
   const region = fieldValue('region').trim();
   const payment = fieldValue('payment') || 'cash_on_delivery';
+  const method = checkoutPaymentMethods().find(item => item.method === payment);
   const digits = phone.replace(/[^\d+]/g, '');
 
+  if (!method) {
+    showToast('Choose a payment method before placing your order.', 'warning');
+    return;
+  }
+  if (method.collects_to_platform && (!method.account_name || !method.account_number)) {
+    showToast('This payment method is still being configured. Please choose another method.', 'warning');
+    return;
+  }
   if (address.length < 8) {
     showToast('Please enter a full delivery address.', 'warning');
     form.elements.namedItem('address')?.focus();
@@ -1125,6 +1246,50 @@ function renderCheckoutConfirmation(data, phone, itemCount = 0) {
   if (!content) return;
   const vendorCount = Number(data.vendor_count) || 1;
   const total = Number(data.total) || 0;
+  const payment = data.payment && typeof data.payment === 'object' ? data.payment : {};
+  const collects = payment.collects_to_platform === true || payment.collects_to_platform === 'true';
+  const methodLabel = payment.label || String(payment.method || 'cash_on_delivery').replace(/_/g, ' ');
+  const accountName = payment.account_name || '';
+  const accountNumber = payment.account_number || '';
+  const instructions = payment.instructions || '';
+  const reference = payment.reference || data.group_id;
+
+  const paymentBlock = collects ? `
+      <section class="checkout-payment-card" aria-labelledby="checkoutPaymentHeading">
+        <h4 id="checkoutPaymentHeading">Complete your payment</h4>
+        <div class="checkout-payment-amount"><span>Amount to pay</span><strong>${formatPrice(total)}</strong></div>
+        <div class="checkout-payment-rows">
+          <div><span>Method</span><strong>${esc(methodLabel)}</strong></div>
+          ${accountName ? `<div><span>Account name</span><strong>${esc(accountName)}</strong></div>` : ''}
+          ${accountNumber ? `<div><span>Account number</span><strong class="mono">${esc(accountNumber)}</strong></div>` : ''}
+          <div><span>Order reference</span><strong class="mono">${esc(reference)}</strong></div>
+        </div>
+        <p class="checkout-payment-hint">${esc(instructions || 'Send the exact amount, then submit the transaction reference below. JengaNasi verifies the payment before the vendor delivers.')}</p>
+        <form id="paymentProofForm" data-group-id="${esc(data.group_id)}" novalidate>
+          <div class="input-group">
+            <label for="paymentReference">Transaction reference</label>
+            <input id="paymentReference" name="reference" type="text" required minlength="4" maxlength="80" autocomplete="off" placeholder="e.g. MPESA 8N7K2L4Q">
+          </div>
+          <div class="input-row">
+            <div class="input-group">
+              <label for="paymentPayerPhone">Phone used to pay <span class="label-hint">(optional)</span></label>
+              <input id="paymentPayerPhone" name="payerPhone" type="tel" maxlength="40" autocomplete="tel" value="${esc(phone)}">
+            </div>
+            <div class="input-group">
+              <label for="paymentNote">Note <span class="label-hint">(optional)</span></label>
+              <input id="paymentNote" name="note" type="text" maxlength="300" placeholder="Anything we should know">
+            </div>
+          </div>
+          <button type="submit" class="btn btn-primary btn-block">Submit payment reference</button>
+        </form>
+        <p class="checkout-fineprint">The vendor is paid after delivery. You can also submit this reference later from My orders.</p>
+      </section>` : `
+      <div class="checkout-success-summary">
+        <div><span>Payment</span><strong>${esc(methodLabel)}</strong></div>
+        <div><span>Due on delivery</span><strong>${formatPrice(total)}</strong></div>
+      </div>
+      <p>Pay the vendor when your order arrives. Keep order #${esc(data.group_id)} handy for any questions.</p>`;
+
   content.innerHTML = `
     <div class="checkout-success">
       <div class="checkout-success-icon">✓</div>
@@ -1135,12 +1300,71 @@ function renderCheckoutConfirmation(data, phone, itemCount = 0) {
         <div><span>Items</span><strong>${itemCount || '—'}</strong></div>
         <div><span>Total</span><strong>${formatPrice(total)}</strong></div>
       </div>
-      <p>Your order has been sent to ${vendorCount === 1 ? 'the vendor' : 'the vendors'}. They will call <strong>${esc(phone)}</strong> to confirm delivery and payment.</p>
+      ${paymentBlock}
       <div class="checkout-success-actions">
         <button class="btn btn-primary" onclick="closeModal('checkoutModal');openCustomerDashboard()">View my orders</button>
         <button class="btn btn-outline" onclick="closeModal('checkoutModal');scrollToProducts()">Continue shopping</button>
       </div>
     </div>`;
+
+  const proofForm = document.getElementById('paymentProofForm');
+  if (proofForm) proofForm.addEventListener('submit', submitPaymentProof);
+}
+
+async function submitPaymentProof(event) {
+  event.preventDefault();
+  const form = event.currentTarget || event.target;
+  if (!form) return;
+  const groupId = String(form.dataset.groupId || '').trim();
+  const referenceField = form.elements.namedItem('reference');
+  const reference = String(referenceField?.value || '').trim();
+  const payerPhone = String(form.elements.namedItem('payerPhone')?.value || '').trim();
+  const note = String(form.elements.namedItem('note')?.value || '').trim();
+
+  if (!groupId) {
+    showToast('This order reference is missing. Please refresh My orders.', 'danger');
+    return;
+  }
+  if (reference.length < 4) {
+    showToast('Enter the transaction reference from your payment.', 'warning');
+    referenceField?.focus();
+    return;
+  }
+
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
+  showLoading('Submitting your payment reference...');
+  try {
+    const {data, error} = await _supabase.rpc('submit_order_payment', {
+      p_group_id: groupId,
+      p_reference: reference,
+      p_payer_phone: payerPhone,
+      p_note: note
+    });
+    if (error) throw error;
+
+    const content = document.getElementById('checkoutContent');
+    if (content) {
+      content.innerHTML = `
+        <div class="checkout-success">
+          <div class="checkout-success-icon">✓</div>
+          <h3>Payment reference received</h3>
+          <p class="checkout-order-number">Order #${esc(groupId)}</p>
+          <p>We will verify your payment and update the order. You can follow the status in My orders.</p>
+          <div class="checkout-success-actions">
+            <button class="btn btn-primary" onclick="closeModal('checkoutModal');openCustomerDashboard()">View my orders</button>
+            <button class="btn btn-outline" onclick="closeModal('checkoutModal');scrollToProducts()">Continue shopping</button>
+          </div>
+        </div>`;
+    }
+    showToast('Payment reference submitted. We will verify it shortly.', 'success');
+  } catch (error) {
+    console.error('Payment reference submission failed:', error);
+    showToast(friendlyOrderError(error), 'danger', 7000);
+  } finally {
+    hideLoading();
+    if (button) button.disabled = false;
+  }
 }
 
 // ============ SHOPPING HELPERS ============

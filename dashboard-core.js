@@ -490,10 +490,10 @@
 
   function statusTone(status) {
     const raw = String(status || '').toLowerCase();
-    if (['delivered', 'completed', 'paid', 'approved', 'active', 'verified'].includes(raw)) return 'success';
+    if (['delivered', 'completed', 'paid', 'approved', 'active', 'verified', 'settled'].includes(raw)) return 'success';
     if (['cancelled', 'canceled', 'rejected', 'failed', 'suspended'].includes(raw)) return 'danger';
-    if (['processing', 'confirmed', 'shipped', 'in_progress', 'info'].includes(raw)) return 'info';
-    if (['pending', 'draft', 'warning'].includes(raw)) return 'warning';
+    if (['processing', 'confirmed', 'shipped', 'in_progress', 'info', 'submitted'].includes(raw)) return 'info';
+    if (['pending', 'draft', 'warning', 'unpaid'].includes(raw)) return 'warning';
     return 'neutral';
   }
 
@@ -559,9 +559,53 @@
     const labels = {
       cash_on_delivery: 'Cash on delivery',
       mpesa_on_delivery: 'M-Pesa on delivery',
+      mpesa: 'M-Pesa',
+      tigopesa: 'Mixx by Yas (Tigo Pesa)',
+      airtel: 'Airtel Money',
+      halopesa: 'HaloPesa',
       bank_transfer: 'Bank transfer'
     };
-    return labels[String(method || '').toLowerCase()] || 'Cash on delivery';
+    const raw = String(method || '').toLowerCase();
+    return labels[raw] || (raw ? raw.replace(/_/g, ' ') : 'Cash on delivery');
+  }
+
+  function paymentStatusLabel(status) {
+    const labels = {
+      pending: 'Payment pending',
+      submitted: 'Awaiting verification',
+      paid: 'Paid',
+      rejected: 'Payment rejected',
+      refunded: 'Refunded'
+    };
+    const raw = String(status || 'pending').toLowerCase();
+    return labels[raw] || raw.replace(/_/g, ' ');
+  }
+
+  function paymentStatusPill(status) {
+    const raw = String(status || 'pending').toLowerCase();
+    return `<span class="status-pill is-${statusTone(raw)}">${esc(paymentStatusLabel(raw))}</span>`;
+  }
+
+  function payoutStatusPill(status) {
+    const labels = {
+      unpaid: 'Payout due',
+      paid: 'Paid out',
+      direct: 'Collected directly'
+    };
+    const raw = String(status || 'unpaid').toLowerCase();
+    return `<span class="status-pill is-${statusTone(raw)}">${esc(labels[raw] || raw.replace(/_/g, ' '))}</span>`;
+  }
+
+  function paymentCollectsToPlatform(order) {
+    const payment = order && order.payment;
+    if (!payment || typeof payment !== 'object') return false;
+    return payment.collects_to_platform === true || payment.collects_to_platform === 'true';
+  }
+
+  function orderPayoutStatus(order) {
+    const payout = order && order.payout;
+    if (!payout || typeof payout !== 'object') return 'unpaid';
+    return String(payout.status || 'unpaid').toLowerCase();
   }
 
   function debounce(fn, delay) {
@@ -1344,6 +1388,11 @@
     orderItemCount,
     asArray,
     paymentLabel,
+    paymentStatusLabel,
+    paymentStatusPill,
+    payoutStatusPill,
+    paymentCollectsToPlatform,
+    orderPayoutStatus,
     debounce,
     withTimeout,
     friendlyAuthError,

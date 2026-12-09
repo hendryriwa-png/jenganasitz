@@ -55,6 +55,12 @@
           <span class="nav-badge is-quiet" data-count="open-orders" hidden>0</span>
         </a>
 
+        <a class="nav-item" href="#payments" data-view="payments" data-title="Payments">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg></span>
+          <span class="nav-label">Payments</span>
+          <span class="nav-badge" data-count="payment-review" hidden>0</span>
+        </a>
+
         <span class="nav-section-label">Marketplace</span>
         <a class="nav-item" href="/">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l1.5-4.5h15L21 9"/><path d="M4 9v11h16V9"/><path d="M9 20v-6h6v6"/><path d="M3 9h18"/></svg></span>
@@ -311,6 +317,65 @@
               <span class="toolbar-count" id="orderCount">—</span>
             </div>
             <div class="table-wrap" id="ordersTable" aria-live="polite"></div>
+          </section>
+        </section>
+
+        <section class="view" data-view-panel="payments" id="view-payments" aria-labelledby="admin-payments-title">
+          <div class="view-head">
+            <div>
+              <span class="eyebrow">Money</span>
+              <h2 id="admin-payments-title">Payments &amp; settlements</h2>
+              <p>Verify customer payments, manage the accounts that receive money, and pay vendors their net earnings.</p>
+            </div>
+            <div class="view-head-actions">
+              <button type="button" class="btn btn-outline" data-action="refresh-admin">Refresh</button>
+            </div>
+          </div>
+
+          <div class="stat-grid" id="paymentStats" aria-live="polite">
+            <div class="stat-card"><div class="stat-icon">…</div><div class="stat-copy"><span class="stat-label">Loading</span><strong class="stat-value">—</strong></div></div>
+          </div>
+
+          <section class="panel mb-md" aria-labelledby="payment-queue-title">
+            <div class="panel-head">
+              <div>
+                <h3 id="payment-queue-title">Payment verification</h3>
+                <p>Customer references waiting for a manual check against the receiving account.</p>
+              </div>
+              <span class="toolbar-count" id="paymentQueueCount">—</span>
+            </div>
+            <div class="panel-body" id="paymentQueue" aria-live="polite"></div>
+          </section>
+
+          <section class="panel mb-md" aria-labelledby="receiving-accounts-title">
+            <div class="panel-head">
+              <div>
+                <h3 id="receiving-accounts-title">Receiving accounts</h3>
+                <p>Activate a method only after the account name and number are complete. Online methods stay hidden at checkout until then.</p>
+              </div>
+            </div>
+            <div class="panel-body" id="paymentAccounts" aria-live="polite"></div>
+          </section>
+
+          <section class="panel mb-md" aria-labelledby="vendor-settlements-title">
+            <div class="panel-head">
+              <div>
+                <h3 id="vendor-settlements-title">Vendor settlements</h3>
+                <p>Delivered online orders awaiting a payout, and cash commission owed to JengaNasi.</p>
+              </div>
+              <span class="toolbar-count" id="vendorSettlementCount">—</span>
+            </div>
+            <div class="panel-body" id="vendorSettlements" aria-live="polite"></div>
+          </section>
+
+          <section class="panel" aria-labelledby="commission-rates-title">
+            <div class="panel-head">
+              <div>
+                <h3 id="commission-rates-title">Commission rates</h3>
+                <p>Set each vendor's marketplace commission. New orders snapshot the rate at checkout.</p>
+              </div>
+            </div>
+            <div class="table-wrap" id="commissionRates" aria-live="polite"></div>
           </section>
         </section>
       </main>

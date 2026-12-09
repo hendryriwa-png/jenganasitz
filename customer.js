@@ -88,6 +88,12 @@
       }
     });
 
+    document.addEventListener('submit', event => {
+      const form = event.target.closest('.payment-proof-form');
+      if (!form) return;
+      submitPaymentReference(event, form);
+    });
+
     const search = document.getElementById('customerOrderSearch');
     const status = document.getElementById('customerOrderStatusFilter');
     const form = document.getElementById('customerProfileForm');
@@ -225,6 +231,11 @@
         label = 'Pending';
       }
 
+      const first = shipments[0] || {};
+      const payment = first.payment && typeof first.payment === 'object' ? first.payment : {};
+      const paymentStatus = lower(payment.status || 'pending');
+      const collects = JN.paymentCollectsToPlatform(first);
+
       return {
         key: group.key,
         orders: shipments,
@@ -234,7 +245,11 @@
         vendorCount: shipments.length,
         status,
         label,
-        open
+        open,
+        payment,
+        paymentStatus,
+        collects,
+        paymentDue: collects && ['pending', 'rejected'].includes(paymentStatus)
       };
     }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
   }
@@ -320,14 +335,90 @@
         value: JN.compactMoney(totalSpent()),
         note: `${vendors.size} ${JN.plural(vendors.size, 'vendor')} shopped from`,
         tone: 'success'
+      }),
+      JN.statCard({
+        icon: 'money',
+        label: 'Payments due',
+        value: groups.filter(group => group.paymentDue).length,
+        note: groups.some(group => group.paymentStatus === 'submitted')
+          ? 'Some payments are awaiting verification'
+          : 'Online orders waiting for a payment reference',
+        tone: groups.some(group => group.paymentDue) ? 'warning' : 'success'
       })
     ].join('');
+  }
+
+  function customerPaymentHtml(group) {
+    const payment = group.payment || {};
+    const methodLabel = JN.paymentLabel(payment.method);
+    const status = group.paymentStatus;
+    const delivery = (group.orders[0] && group.orders[0].delivery) || {};
+    const statusPill = JN.paymentStatusPill(status);
+
+    if (!group.collects) {
+      return `<section class="order-payment">
+        <div class="order-payment-head">
+          <strong>Payment on delivery</strong>
+          ${statusPill}
+        </div>
+        <p>Pay ${JN.esc(methodLabel)} when your order arrives. The vendor collects the cash and settles JengaNasi commission separately.</p>
+      </section>`;
+    }
+
+    let statusCopy = '';
+    if (status === 'submitted') {
+      statusCopy = `<p>Reference <strong class="mono">${JN.esc(payment.customer_reference || 'submitted')}</strong> was submitted ${JN.esc(JN.formatDateTime(payment.submitted_at))}. JengaNasi is verifying it now.</p>`;
+    } else if (status === 'rejected') {
+      statusCopy = `<p>Your previous payment reference was not verified${payment.verification_note ? `: ${JN.esc(payment.verification_note)}` : '.'} Please resubmit a valid transaction reference.</p>`;
+    } else if (status === 'paid') {
+      statusCopy = `<p>Payment verified${payment.verified_at ? ` on ${JN.esc(JN.formatDateTime(payment.verified_at))}` : ''}. The vendor is paid after delivery.</p>`;
+    } else {
+      statusCopy = `<p>Send <strong>${JN.formatPrice(group.total)}</strong> to the ${JN.esc(methodLabel)} account below, then submit the transaction reference.</p>`;
+    }
+
+    const rows = [];
+    if (payment.account_name) rows.push(`<div><span>Account name</span><strong>${JN.esc(payment.account_name)}</strong></div>`);
+    if (payment.account_number) rows.push(`<div><span>Account number</span><strong class="mono">${JN.esc(payment.account_number)}</strong></div>`);
+    const canSubmit = status === 'pending' || status === 'rejected';
+    const accountHtml = rows.length
+      ? `<div class="payment-account">${rows.join('')}</div>`
+      : canSubmit
+        ? '<p class="payment-warning">Account details are missing from this order. Please contact JengaNasi support before paying.</p>'
+        : '';
+
+    return `<section class="order-payment">
+      <div class="order-payment-head">
+        <strong>${JN.esc(methodLabel)}</strong>
+        ${statusPill}
+      </div>
+      ${statusCopy}
+      ${accountHtml}
+      ${payment.instructions ? `<p class="order-payment-hint">${JN.esc(payment.instructions)}</p>` : ''}
+      ${canSubmit ? `<form class="payment-proof-form" data-group-id="${JN.esc(group.key)}" novalidate>
+        <div class="order-payment-fields">
+          <label class="field">
+            <span>Transaction reference</span>
+            <input name="reference" type="text" required minlength="4" maxlength="80" autocomplete="off" placeholder="e.g. MPESA 8N7K2L4Q">
+          </label>
+          <label class="field">
+            <span>Phone used to pay <span class="label-hint">(optional)</span></span>
+            <input name="payerPhone" type="tel" maxlength="40" autocomplete="tel" value="${JN.esc(delivery.phone || '')}">
+          </label>
+        </div>
+        <label class="field">
+          <span>Note <span class="label-hint">(optional)</span></span>
+          <input name="note" type="text" maxlength="300" placeholder="Anything we should know">
+        </label>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Submit payment reference</button>
+        </div>
+      </form>` : ''}
+    </section>`;
   }
 
   function orderCardHtml(group) {
     const first = group.orders[0] || {};
     const delivery = first.delivery && typeof first.delivery === 'object' ? first.delivery : {};
-    const payment = first.payment && typeof first.payment === 'object' ? first.payment : {};
     const tone = JN.statusTone(group.status);
 
     return `<details class="order-card" data-group="${JN.esc(group.key)}">
@@ -373,8 +464,10 @@
         <div class="order-delivery">
           <h4>Delivery</h4>
           <p>${JN.esc(delivery.address || 'Delivery address not recorded')}${delivery.region ? `, ${JN.esc(delivery.region)}` : ''}</p>
-          <p>${JN.esc(delivery.phone || 'Phone not recorded')} · ${JN.esc(JN.paymentLabel(payment.method))} (${JN.esc(payment.status || 'pending')})</p>
+          <p>${JN.esc(delivery.phone || 'Phone not recorded')}</p>
         </div>
+
+        ${customerPaymentHtml(group)}
 
         <div class="order-actions">
           <a class="btn btn-outline btn-sm" href="mailto:info@jenganasi.co.tz?subject=${encodeURIComponent('Order ' + group.key)}">Ask about this order</a>
@@ -468,6 +561,47 @@
     }
 
     target.innerHTML = `<div class="order-list">${groups.map(orderCardHtml).join('')}</div>`;
+  }
+
+  async function submitPaymentReference(event, form) {
+    event.preventDefault();
+    const groupId = String(form.dataset.groupId || '').trim();
+    const referenceField = form.elements.namedItem('reference');
+    const reference = String(referenceField?.value || '').trim();
+    const payerPhone = String(form.elements.namedItem('payerPhone')?.value || '').trim();
+    const note = String(form.elements.namedItem('note')?.value || '').trim();
+
+    if (!groupId) {
+      JN.toast('This order reference is missing. Please refresh the page.', 'danger');
+      return;
+    }
+    if (reference.length < 4) {
+      JN.toast('Enter the transaction reference from your payment.', 'warning');
+      if (referenceField) referenceField.focus();
+      return;
+    }
+
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    JN.showLoading('Submitting your payment reference…');
+
+    try {
+      const { error } = await JN.client.rpc('submit_order_payment', {
+        p_group_id: groupId,
+        p_reference: reference,
+        p_payer_phone: payerPhone,
+        p_note: note
+      });
+      if (error) throw error;
+      JN.toast('Payment reference submitted. We will verify it shortly.', 'success');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Payment reference submission failed:', error);
+      JN.toast('Could not submit the reference: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+      if (submit) submit.disabled = false;
+    }
   }
 
   async function saveProfile(event) {

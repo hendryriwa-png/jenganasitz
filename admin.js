@@ -11,6 +11,7 @@
     vendors: [],
     products: [],
     orders: [],
+    paymentAccounts: [],
     bound: false,
     loaded: false
   };
@@ -70,6 +71,15 @@
         setOrderStatus(element.dataset.id, select ? select.value : '');
       } else if (action === 'view-order') {
         showOrderDetail(element.dataset.id);
+      } else if (action === 'review-payment') {
+        reviewPayment(element.dataset.group, element.dataset.approve === 'true');
+      } else if (action === 'payout-vendor') {
+        recordVendorPayout(element.dataset.email);
+      } else if (action === 'settle-cod-commission') {
+        settleCodCommission(element.dataset.email);
+      } else if (action === 'save-commission') {
+        const input = document.getElementById(element.dataset.input);
+        saveCommissionRate(element.dataset.id, input ? input.value : '');
       } else if (action === 'filter-vendor-products') {
         const search = document.getElementById('productSearch');
         if (search) search.value = element.dataset.email || '';
@@ -95,6 +105,12 @@
     if (productStatus) productStatus.addEventListener('change', renderProducts);
     if (orderSearch) orderSearch.addEventListener('input', JN.debounce(renderOrders));
     if (orderStatus) orderStatus.addEventListener('change', renderOrders);
+
+    document.addEventListener('submit', event => {
+      const form = event.target.closest('.payment-account-form');
+      if (!form) return;
+      savePaymentAccount(event, form);
+    });
   }
 
   async function loadData(options) {
@@ -108,7 +124,7 @@
           .order('joined_at', { ascending: false })
           .limit(300),
         JN.client.from('vendors')
-          .select('id,name,store_name,email,phone,region,photo,vendor_type,verified,suspended,joined_at,commission_rate')
+          .select('id,name,store_name,email,phone,region,photo,vendor_type,verified,suspended,joined_at,commission_rate,payout_method,payout_account_name,payout_account_number,payout_bank')
           .order('joined_at', { ascending: false })
           .limit(300),
         JN.client.from('products')
@@ -116,9 +132,12 @@
           .order('created_at', { ascending: false })
           .limit(500),
         JN.client.from('orders')
-          .select('id,group_id,vendor_count,customer,items,total,status,delivery,payment,date,vendor_email,customer_id,customer_email')
+          .select('id,group_id,vendor_count,customer,items,total,status,delivery,payment,date,vendor_email,customer_id,customer_email,commission_rate,commission_amount,vendor_payable,payout,commission_settled')
           .order('date', { ascending: false })
-          .limit(300)
+          .limit(300),
+        JN.client.from('payment_accounts')
+          .select('id,method,label,account_name,account_number,instructions,active,collects_to_platform,sort_order,updated_at')
+          .order('sort_order', { ascending: true })
       ]), 30000, 'Loading the admin console took too long. Please try again.');
 
       const failures = results.filter(result => result.error);
@@ -133,6 +152,7 @@
       state.vendors = results[1].error ? [] : (results[1].data || []);
       state.products = results[2].error ? [] : (results[2].data || []);
       state.orders = results[3].error ? [] : (results[3].data || []);
+      state.paymentAccounts = results[4].error ? [] : (results[4].data || []);
       state.loaded = true;
 
       renderAll();
@@ -176,12 +196,14 @@
     renderCustomers();
     renderProducts();
     renderOrders();
+    renderPayments();
     updateNavCounts();
   }
 
   function updateNavCounts() {
     const pending = state.vendors.filter(vendor => !vendor.verified && !vendor.suspended).length;
     const open = openOrders().length;
+    const reviews = awaitingPaymentGroups().length;
 
     document.querySelectorAll('[data-count="pending-vendors"]').forEach(element => {
       element.textContent = String(pending);
@@ -190,6 +212,10 @@
     document.querySelectorAll('[data-count="open-orders"]').forEach(element => {
       element.textContent = String(open);
       element.hidden = open === 0;
+    });
+    document.querySelectorAll('[data-count="payment-review"]').forEach(element => {
+      element.textContent = String(reviews);
+      element.hidden = reviews === 0;
     });
 
     const heroCount = document.getElementById('heroPendingCount');
@@ -677,6 +703,543 @@
     });
   }
 
+  function paymentOf(order) {
+    return order && order.payment && typeof order.payment === 'object' ? order.payment : {};
+  }
+
+  function paymentStatusOf(order) {
+    return lower(paymentOf(order).status || 'pending');
+  }
+
+  function isCashPayment(order) {
+    return ['cash_on_delivery', 'mpesa_on_delivery'].includes(lower(paymentOf(order).method))
+      || !JN.paymentCollectsToPlatform(order);
+  }
+
+  function commissionFor(order) {
+    const total = Number(order.total) || 0;
+    if (order.commission_amount != null) return Number(order.commission_amount) || 0;
+    const rate = order.commission_rate == null ? 10 : Number(order.commission_rate) || 0;
+    return Math.round(total * rate) / 100;
+  }
+
+  function payableFor(order) {
+    const total = Number(order.total) || 0;
+    if (order.vendor_payable != null) return Number(order.vendor_payable) || 0;
+    return Math.max(0, Math.round((total - commissionFor(order)) * 100) / 100);
+  }
+
+  function vendorRowFor(email) {
+    return state.vendors.find(vendor => lower(vendor.email) === lower(email)) || null;
+  }
+
+  function awaitingPaymentGroups() {
+    const groups = new Map();
+
+    state.orders.forEach(order => {
+      if (paymentStatusOf(order) !== 'submitted') return;
+      const key = order.group_id || String(order.id);
+      if (!groups.has(key)) {
+        groups.set(key, {
+          key,
+          orders: [],
+          total: 0,
+          commission: 0,
+          payment: paymentOf(order),
+          vendors: new Set()
+        });
+      }
+      const group = groups.get(key);
+      group.orders.push(order);
+      group.total += Number(order.total) || 0;
+      group.commission += commissionFor(order);
+      group.vendors.add(order.vendor_email);
+      if (!group.payment.customer_reference && paymentOf(order).customer_reference) {
+        group.payment = paymentOf(order);
+      }
+    });
+
+    return Array.from(groups.values()).map(group => Object.assign({}, group, {
+      vendors: Array.from(group.vendors).filter(Boolean),
+      customer: JN.orderCustomerName(orderCustomer(group.orders[0])) || 'Customer'
+    }));
+  }
+
+  function orderCustomer(order) {
+    return order && order.customer && typeof order.customer === 'object' ? order.customer : {};
+  }
+
+  function settlementRows() {
+    const rows = new Map();
+
+    state.orders.forEach(order => {
+      const email = lower(order.vendor_email);
+      if (!email) return;
+
+      if (!rows.has(email)) {
+        rows.set(email, {
+          email: order.vendor_email,
+          gross: 0,
+          commission: 0,
+          payoutDue: 0,
+          payoutCount: 0,
+          codDue: 0,
+          codCount: 0
+        });
+      }
+
+      const row = rows.get(email);
+      const status = lower(order.status);
+      if (status !== 'cancelled') {
+        row.gross += Number(order.total) || 0;
+        row.commission += commissionFor(order);
+      }
+
+      if (
+        JN.paymentCollectsToPlatform(order)
+        && paymentStatusOf(order) === 'paid'
+        && ['delivered', 'completed'].includes(status)
+        && JN.orderPayoutStatus(order) === 'unpaid'
+      ) {
+        row.payoutDue += payableFor(order);
+        row.payoutCount += 1;
+      }
+
+      if (
+        isCashPayment(order)
+        && paymentStatusOf(order) === 'paid'
+        && ['delivered', 'completed'].includes(status)
+        && order.commission_settled !== true
+      ) {
+        row.codDue += commissionFor(order);
+        row.codCount += 1;
+      }
+    });
+
+    return Array.from(rows.values());
+  }
+
+  function renderPaymentStats() {
+    const target = document.getElementById('paymentStats');
+    if (!target) return;
+
+    const awaiting = awaitingPaymentGroups();
+    const settlements = settlementRows();
+    const commissionReceived = state.orders
+      .filter(order => JN.paymentCollectsToPlatform(order) && paymentStatusOf(order) === 'paid')
+      .reduce((sum, order) => sum + commissionFor(order), 0);
+    const payoutDue = settlements.reduce((sum, row) => sum + row.payoutDue, 0);
+    const codDue = settlements.reduce((sum, row) => sum + row.codDue, 0);
+
+    target.innerHTML = [
+      JN.statCard({
+        icon: 'check',
+        label: 'Awaiting verification',
+        value: awaiting.length,
+        note: awaiting.length ? 'Manual reference checks in the queue' : 'No payment references waiting',
+        tone: awaiting.length ? 'warning' : 'success'
+      }),
+      JN.statCard({
+        icon: 'money',
+        label: 'Commission received',
+        value: JN.compactMoney(commissionReceived),
+        note: 'Retained from verified online payments',
+        tone: 'success'
+      }),
+      JN.statCard({
+        icon: 'revenue',
+        label: 'Payouts due',
+        value: JN.compactMoney(payoutDue),
+        note: 'Net earnings for delivered online orders',
+        tone: payoutDue > 0 ? 'warning' : 'success'
+      }),
+      JN.statCard({
+        icon: 'alert',
+        label: 'COD commission due',
+        value: JN.compactMoney(codDue),
+        note: 'Owed by vendors from cash orders',
+        tone: codDue > 0 ? 'warning' : 'success'
+      })
+    ].join('');
+  }
+
+  function renderPaymentQueue() {
+    const target = document.getElementById('paymentQueue');
+    const count = document.getElementById('paymentQueueCount');
+    if (!target) return;
+
+    const groups = awaitingPaymentGroups();
+    if (count) count.textContent = `${groups.length} ${JN.plural(groups.length, 'order')} waiting`;
+
+    if (!groups.length) {
+      target.innerHTML = JN.emptyState('check', 'No payments to verify', 'When a customer submits an online payment reference it will appear here.');
+      return;
+    }
+
+    target.innerHTML = `<div class="payment-queue-list">${groups.map(group => {
+      const payment = group.payment || {};
+      const customer = group.customer;
+      const vendors = group.vendors.map(vendorNameFor).join(', ');
+      return `<article class="payment-queue-card">
+        <div class="payment-queue-head">
+          <div>
+            <strong>#${JN.esc(group.key)} · ${JN.esc(customer)}</strong>
+            <span class="table-sub">${JN.esc(vendors || 'Marketplace vendors')}</span>
+          </div>
+          <span class="table-money">${JN.formatPrice(group.total)}</span>
+        </div>
+        <div class="payment-queue-meta">
+          <div><span>Method</span><strong>${JN.esc(JN.paymentLabel(payment.method))}</strong></div>
+          <div><span>Reference</span><strong class="mono">${JN.esc(payment.customer_reference || '—')}</strong></div>
+          <div><span>Payer phone</span><strong>${JN.esc(payment.payer_phone || '—')}</strong></div>
+          <div><span>Submitted</span><strong>${JN.esc(JN.formatDateTime(payment.submitted_at))}</strong></div>
+        </div>
+        ${payment.customer_note ? `<p class="field-hint">Customer note: ${JN.esc(payment.customer_note)}</p>` : ''}
+        <div class="payment-queue-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="review-payment" data-group="${JN.esc(group.key)}" data-approve="true">Approve payment</button>
+          <button type="button" class="btn btn-danger btn-sm" data-action="review-payment" data-group="${JN.esc(group.key)}" data-approve="false">Reject</button>
+        </div>
+      </article>`;
+    }).join('')}</div>`;
+  }
+
+  function renderPaymentAccounts() {
+    const target = document.getElementById('paymentAccounts');
+    if (!target) return;
+
+    const accounts = state.paymentAccounts.slice().sort((a, b) =>
+      (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
+
+    if (!accounts.length) {
+      target.innerHTML = JN.emptyState('alert', 'No payment accounts', 'The payment methods could not be loaded. Refresh the console or run the payments SQL in Supabase.');
+      return;
+    }
+
+    target.innerHTML = `<div class="account-grid">${accounts.map(account => {
+      const collects = account.collects_to_platform !== false;
+      const ready = Boolean(account.account_name && account.account_number);
+      return `<form class="payment-account-form account-card" data-id="${JN.esc(account.id)}" data-collects="${collects}" novalidate>
+        <div class="account-card-head">
+          <div>
+            <strong>${JN.esc(account.label || JN.paymentLabel(account.method))}</strong>
+            <span class="table-sub">${collects ? 'Collected by JengaNasi, paid out to vendors' : 'Paid directly to the vendor'}</span>
+          </div>
+          <label class="account-active">
+            <input type="checkbox" name="active"${account.active ? ' checked' : ''}>
+            <span>Active</span>
+          </label>
+        </div>
+        <div class="account-fields">
+          ${collects ? `
+            <label class="field">
+              <span>Account name</span>
+              <input name="accountName" type="text" maxlength="120" autocomplete="off" value="${JN.esc(account.account_name || '')}" placeholder="e.g. JengaNasi Tanzania Ltd">
+            </label>
+            <label class="field">
+              <span>Account number</span>
+              <input name="accountNumber" type="text" maxlength="60" autocomplete="off" inputmode="text" value="${JN.esc(account.account_number || '')}" placeholder="Mobile money or bank account number">
+            </label>` : '<p class="field-hint">Cash is handed to the vendor at delivery. The vendor then pays JengaNasi commission.</p>'}
+          <label class="field">
+            <span>Checkout instructions</span>
+            <textarea name="instructions" rows="2" maxlength="400">${JN.esc(account.instructions || '')}</textarea>
+          </label>
+        </div>
+        <div class="form-actions">
+          <button type="submit" class="btn btn-primary btn-sm">Save account</button>
+          ${collects ? `<span class="field-hint">${ready ? 'Ready for checkout' : 'Account name and number are required before activation.'}</span>` : ''}
+        </div>
+      </form>`;
+    }).join('')}</div>`;
+  }
+
+  function renderVendorSettlements() {
+    const target = document.getElementById('vendorSettlements');
+    const count = document.getElementById('vendorSettlementCount');
+    if (!target) return;
+
+    const pending = settlementRows()
+      .filter(row => row.payoutDue > 0 || row.codDue > 0)
+      .sort((a, b) => (b.payoutDue + b.codDue) - (a.payoutDue + a.codDue));
+
+    if (count) count.textContent = `${pending.length} ${JN.plural(pending.length, 'vendor')}`;
+
+    if (!pending.length) {
+      target.innerHTML = JN.emptyState('check', 'All settlements are clear', 'Delivered online orders will appear here once they are ready for vendor payout.');
+      return;
+    }
+
+    target.innerHTML = `<div class="settlement-list">${pending.map(row => {
+      const vendor = vendorRowFor(row.email);
+      const account = vendor && (vendor.payout_account_number || vendor.payout_account_name)
+        ? [JN.paymentLabel(vendor.payout_method), vendor.payout_account_name, vendor.payout_account_number]
+            .filter(Boolean).join(' · ')
+        : 'No payout details on file';
+      return `<article class="settlement-card">
+        <div class="settlement-head">
+          <div>
+            <strong>${JN.esc(vendorNameFor(row.email))}</strong>
+            <span class="table-sub">${JN.esc(row.email)}</span>
+          </div>
+          <span class="field-hint">${JN.esc(account)}</span>
+        </div>
+        <div class="settlement-metrics">
+          <div class="settlement-metric">
+            <span>Payout due</span>
+            <strong>${JN.formatPrice(row.payoutDue)}</strong>
+            <small>${row.payoutCount} delivered online ${JN.plural(row.payoutCount, 'order')}</small>
+          </div>
+          <div class="settlement-metric">
+            <span>Cash commission due</span>
+            <strong>${JN.formatPrice(row.codDue)}</strong>
+            <small>${row.codCount} delivered cash ${JN.plural(row.codCount, 'order')}</small>
+          </div>
+          <div class="settlement-metric">
+            <span>Commission earned</span>
+            <strong>${JN.formatPrice(row.commission)}</strong>
+            <small>${JN.formatPrice(row.gross)} gross sales</small>
+          </div>
+        </div>
+        <div class="settlement-actions">
+          ${row.payoutDue > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-action="payout-vendor" data-email="${JN.esc(row.email)}">Record payout · ${JN.formatPrice(row.payoutDue)}</button>` : ''}
+          ${row.codDue > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="settle-cod-commission" data-email="${JN.esc(row.email)}">Settle cash commission · ${JN.formatPrice(row.codDue)}</button>` : ''}
+        </div>
+      </article>`;
+    }).join('')}</div>`;
+  }
+
+  function renderCommissionRates() {
+    const target = document.getElementById('commissionRates');
+    if (!target) return;
+
+    if (!state.vendors.length) {
+      target.innerHTML = JN.emptyState('vendors', 'No vendors loaded', 'Refresh the console to load vendor commission rates.');
+      return;
+    }
+
+    const settlements = new Map(settlementRows().map(row => [lower(row.email), row]));
+    const vendors = state.vendors.slice().sort((a, b) =>
+      String(a.store_name || a.name || a.email).localeCompare(String(b.store_name || b.name || b.email)));
+
+    target.innerHTML = `<table class="data-table">
+      <caption class="sr-only">Vendor commission rates</caption>
+      <thead><tr>
+        <th scope="col">Store</th>
+        <th scope="col">Gross sales</th>
+        <th scope="col">Commission</th>
+        <th scope="col">Rate</th>
+        <th scope="col" class="is-right">Action</th>
+      </tr></thead>
+      <tbody>${vendors.map(vendor => {
+        const stats = settlements.get(lower(vendor.email)) || { gross: 0, commission: 0 };
+        const inputId = `commissionRate-${vendor.id}`;
+        const rate = vendor.commission_rate == null ? 10 : Number(vendor.commission_rate);
+        return `<tr>
+          <td>
+            <strong>${JN.esc(vendor.store_name || vendor.name || prettifyEmail(vendor.email))}</strong>
+            <span class="table-sub">${JN.esc(vendor.email || '')}</span>
+          </td>
+          <td class="table-money">${JN.formatPrice(stats.gross)}</td>
+          <td class="table-money">${JN.formatPrice(stats.commission)}</td>
+          <td>
+            <label class="sr-only" for="${JN.esc(inputId)}">Commission rate for ${JN.esc(vendor.store_name || vendor.name || vendor.email)}</label>
+            <input id="${JN.esc(inputId)}" class="rate-input" type="number" min="0" max="100" step="0.5" value="${JN.esc(rate)}" inputmode="decimal"> <span class="field-hint">%</span>
+          </td>
+          <td class="is-right">
+            <button type="button" class="btn btn-outline btn-sm" data-action="save-commission" data-id="${JN.esc(vendor.id)}" data-input="${JN.esc(inputId)}">Save rate</button>
+          </td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  }
+
+  function renderPayments() {
+    renderPaymentStats();
+    renderPaymentQueue();
+    renderPaymentAccounts();
+    renderVendorSettlements();
+    renderCommissionRates();
+  }
+
+  async function reviewPayment(groupId, approve) {
+    if (!groupId) return;
+    let note = '';
+
+    if (approve) {
+      if (!window.confirm(`Approve this payment and mark order #${groupId} as paid?`)) return;
+    } else {
+      const reason = window.prompt(`Reason for rejecting the payment for order #${groupId} (optional):`, '');
+      if (reason === null) return;
+      note = reason;
+    }
+
+    JN.showLoading(approve ? 'Approving payment…' : 'Rejecting payment…');
+    try {
+      const { error } = await JN.client.rpc('review_order_payment', {
+        p_group_id: groupId,
+        p_approve: approve,
+        p_note: note
+      });
+      if (error) throw error;
+      JN.toast(approve ? 'Payment verified. The order is now marked paid.' : 'Payment rejected. The customer can resubmit a reference.', 'success');
+      JN.closeModal('orderDetailModal');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Payment review failed:', error);
+      JN.toast('Could not review the payment: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  async function savePaymentAccount(event, form) {
+    event.preventDefault();
+    const id = form.dataset.id;
+    const account = state.paymentAccounts.find(item => String(item.id) === String(id));
+    if (!account) {
+      JN.toast('This payment account is no longer available. Refresh the console.', 'warning');
+      return;
+    }
+
+    const collects = account.collects_to_platform !== false;
+    const name = String(form.elements.namedItem('accountName')?.value || '').trim();
+    const number = String(form.elements.namedItem('accountNumber')?.value || '').trim();
+    const instructions = String(form.elements.namedItem('instructions')?.value || '').trim();
+    const active = Boolean(form.elements.namedItem('active')?.checked);
+
+    if (active && collects && (!name || !number)) {
+      JN.toast('Add the account name and number before activating this method.', 'warning');
+      return;
+    }
+
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    JN.showLoading('Saving receiving account…');
+
+    try {
+      const { data, error } = await JN.client.from('payment_accounts')
+        .update({
+          account_name: name || null,
+          account_number: number || null,
+          instructions: instructions || null,
+          active,
+          updated_at: new Date().toISOString()
+        })
+        .eq('id', account.id)
+        .select('id,method,active')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('This receiving account could not be updated.');
+      JN.toast(active && collects ? 'Receiving account saved and active at checkout.' : 'Receiving account saved.', 'success');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Payment account save failed:', error);
+      JN.toast('Could not save the receiving account: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      if (submit) submit.disabled = false;
+      JN.hideLoading();
+    }
+  }
+
+  async function recordVendorPayout(email) {
+    const row = settlementRows().find(item => lower(item.email) === lower(email));
+    if (!row || row.payoutDue <= 0) {
+      JN.toast('This vendor has no delivered online orders awaiting payout.', 'warning');
+      return;
+    }
+
+    const reference = window.prompt(`Record a payout of ${JN.formatPrice(row.payoutDue)} to ${vendorNameFor(email)}.\n\nEnter the transaction reference:`, '');
+    if (reference === null) return;
+    if (reference.trim().length < 3) {
+      JN.toast('Enter the payout transaction reference.', 'warning');
+      return;
+    }
+    const note = window.prompt('Payout note (optional):', '') || '';
+
+    JN.showLoading('Recording vendor payout…');
+    try {
+      const { data, error } = await JN.client.rpc('record_vendor_payout', {
+        p_vendor_email: email,
+        p_reference: reference.trim(),
+        p_note: note.trim()
+      });
+      if (error) throw error;
+      const payoutId = data && data.payout_id ? ` ${data.payout_id}` : '';
+      JN.toast(`Vendor payout recorded${payoutId}.`, 'success');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Vendor payout failed:', error);
+      JN.toast('Could not record the payout: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  async function settleCodCommission(email) {
+    const row = settlementRows().find(item => lower(item.email) === lower(email));
+    if (!row || row.codDue <= 0) {
+      JN.toast('This vendor has no cash commission due.', 'warning');
+      return;
+    }
+
+    const reference = window.prompt(`Record ${JN.formatPrice(row.codDue)} in commission received from ${vendorNameFor(email)}.\n\nEnter the transaction reference:`, '');
+    if (reference === null) return;
+    if (reference.trim().length < 3) {
+      JN.toast('Enter the commission transaction reference.', 'warning');
+      return;
+    }
+    const note = window.prompt('Settlement note (optional):', '') || '';
+
+    JN.showLoading('Settling cash commission…');
+    try {
+      const { error } = await JN.client.rpc('settle_cod_commission', {
+        p_vendor_email: email,
+        p_reference: reference.trim(),
+        p_note: note.trim()
+      });
+      if (error) throw error;
+      JN.toast('Cash commission marked as received.', 'success');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('COD commission settlement failed:', error);
+      JN.toast('Could not settle the commission: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  async function saveCommissionRate(vendorId, value) {
+    const vendor = state.vendors.find(item => String(item.id) === String(vendorId));
+    if (!vendor) {
+      JN.toast('This vendor is no longer available. Refresh the console.', 'warning');
+      return;
+    }
+
+    const rate = Number(value);
+    if (!Number.isFinite(rate) || rate < 0 || rate > 100) {
+      JN.toast('Commission must be between 0 and 100 percent.', 'warning');
+      return;
+    }
+
+    JN.showLoading('Saving commission rate…');
+    try {
+      const { data, error } = await JN.client.from('vendors')
+        .update({ commission_rate: rate })
+        .eq('id', vendor.id)
+        .select('id,commission_rate')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('This vendor commission rate could not be updated.');
+      vendor.commission_rate = Number(data.commission_rate);
+      renderCommissionRates();
+      JN.toast(`Commission rate for ${vendor.store_name || vendor.name || vendor.email} set to ${rate}%.`, 'success');
+    } catch (error) {
+      console.error('Commission rate save failed:', error);
+      JN.toast('Could not save the commission rate: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
   function showOrderDetail(orderId) {
     const order = state.orders.find(item => String(item.id) === String(orderId));
     if (!order) {
@@ -718,7 +1281,17 @@
         <div class="detail-block">
           <h4>Payment</h4>
           <strong>${JN.esc(JN.paymentLabel(payment.method))}</strong>
-          <span>Status: ${JN.esc(payment.status || 'pending')}</span>
+          <span>${JN.paymentStatusPill(paymentStatusOf(order))}</span>
+          <span>Reference: <span class="mono">${JN.esc(payment.customer_reference || '—')}</span></span>
+          <span>Payer phone: ${JN.esc(payment.payer_phone || '—')}</span>
+          <span>Submitted: ${JN.esc(JN.formatDateTime(payment.submitted_at))}</span>
+        </div>
+        <div class="detail-block">
+          <h4>Commission &amp; payout</h4>
+          <strong>${JN.formatPrice(commissionFor(order))} commission</strong>
+          <span>Rate: ${JN.esc(order.commission_rate == null ? 10 : order.commission_rate)}%</span>
+          <span>Vendor payable: ${JN.formatPrice(payableFor(order))}</span>
+          <span>Payout: ${JN.esc(JN.orderPayoutStatus(order) === 'direct' ? 'Collected directly by vendor' : JN.orderPayoutStatus(order))}</span>
           <span>Vendor: ${JN.esc(vendorNameFor(order.vendor_email))}</span>
         </div>
       </div>
@@ -734,6 +1307,12 @@
         }).join('') : '<div class="detail-item"><span>No line items recorded.</span></div>'}
       </div>
       <div class="detail-total"><span>Order total</span><strong>${JN.formatPrice(order.total)}</strong></div>
+      ${paymentStatusOf(order) === 'submitted' ? `
+        <h4 class="detail-section-title">Verify payment</h4>
+        <div class="form-actions">
+          <button type="button" class="btn btn-primary btn-sm" data-action="review-payment" data-group="${JN.esc(order.group_id || '')}" data-approve="true">Approve payment</button>
+          <button type="button" class="btn btn-danger btn-sm" data-action="review-payment" data-group="${JN.esc(order.group_id || '')}" data-approve="false">Reject payment</button>
+        </div>` : ''}
       <h4 class="detail-section-title">Update status</h4>
       <div class="form-actions">
         <label class="sr-only" for="adminOrderStatusSelect">Order status</label>

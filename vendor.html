@@ -46,6 +46,11 @@
           <span class="nav-label">Orders</span>
           <span class="nav-badge is-quiet" data-count="open-vendor-orders" hidden>0</span>
         </a>
+        <a class="nav-item" href="#earnings" data-view="earnings" data-title="Earnings &amp; payouts">
+          <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="13" rx="2"/><path d="M2 10h20"/><path d="M6 15h4"/></svg></span>
+          <span class="nav-label">Earnings &amp; payouts</span>
+          <span class="nav-badge is-quiet" data-count="vendor-payouts" hidden>0</span>
+        </a>
         <a class="nav-item" href="#settings" data-view="settings" data-title="Store settings">
           <span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg></span>
           <span class="nav-label">Store settings</span>
@@ -221,6 +226,111 @@
             </div>
             <div class="table-wrap" id="vendorOrdersTable" aria-live="polite"></div>
           </section>
+        </section>
+
+        <section class="view" data-view-panel="earnings" id="view-earnings" aria-labelledby="vendor-earnings-title">
+          <div class="view-head">
+            <div>
+              <span class="eyebrow">Money</span>
+              <h2 id="vendor-earnings-title">Earnings &amp; payouts</h2>
+              <p>See your gross sales, JengaNasi commission, net earnings, and the payouts sent to your account.</p>
+            </div>
+            <div class="view-head-actions">
+              <button type="button" class="btn btn-outline" data-action="refresh-vendor">Refresh</button>
+            </div>
+          </div>
+
+          <div class="notice is-info">
+            <span aria-hidden="true">i</span>
+            <div><strong>How payouts work.</strong> Online payments are collected by JengaNasi. After delivery, we pay your net amount — the order total minus commission — to the payout details below. For cash orders you collect the full amount from the customer and JengaNasi settles the commission separately.</div>
+          </div>
+
+          <div class="stat-grid" id="vendorEarningsStats" aria-live="polite">
+            <div class="stat-card"><div class="stat-icon">…</div><div class="stat-copy"><span class="stat-label">Loading</span><strong class="stat-value">—</strong></div></div>
+          </div>
+
+          <section class="panel mb-md" aria-labelledby="vendor-earnings-ledger-title">
+            <div class="panel-head">
+              <div>
+                <h3 id="vendor-earnings-ledger-title">Earnings ledger</h3>
+                <p>Commission is calculated per order at your agreed rate.</p>
+              </div>
+              <span class="toolbar-count" id="vendorEarningsCount">—</span>
+            </div>
+            <div class="table-wrap" id="vendorEarningsTable" aria-live="polite"></div>
+          </section>
+
+          <div class="profile-grid">
+            <section class="panel" aria-labelledby="vendor-payout-form-title">
+              <div class="panel-head">
+                <div>
+                  <h3 id="vendor-payout-form-title">Payout details</h3>
+                  <p>Where JengaNasi should send your net earnings.</p>
+                </div>
+              </div>
+              <div class="panel-body">
+                <form id="vendorPayoutForm" class="form-grid" novalidate>
+                  <div class="field">
+                    <label for="payoutMethod">Payout method</label>
+                    <select id="payoutMethod" name="payoutMethod" required>
+                      <option value="">Select method</option>
+                      <option value="mpesa">M-Pesa</option>
+                      <option value="tigopesa">Mixx by Yas (Tigo Pesa)</option>
+                      <option value="airtel">Airtel Money</option>
+                      <option value="halopesa">HaloPesa</option>
+                      <option value="bank_transfer">Bank transfer</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="payoutAccountName">Account name</label>
+                    <input id="payoutAccountName" name="payoutAccountName" type="text" maxlength="120" required autocomplete="off" placeholder="Name on the account">
+                  </div>
+                  <div class="field">
+                    <label for="payoutAccountNumber">Account number</label>
+                    <input id="payoutAccountNumber" name="payoutAccountNumber" type="text" maxlength="60" required autocomplete="off" placeholder="Mobile money or bank account number">
+                  </div>
+                  <div class="field">
+                    <label for="payoutBank">Bank name <span class="label-hint">(bank transfers)</span></label>
+                    <input id="payoutBank" name="payoutBank" type="text" maxlength="80" autocomplete="off" placeholder="e.g. CRDB Bank">
+                  </div>
+                  <div class="form-actions field-full">
+                    <button type="submit" class="btn btn-primary" id="saveVendorPayoutBtn">Save payout details</button>
+                  </div>
+                  <p class="field-hint field-full">Use the account that matches the account name. JengaNasi may contact you to verify these details before the first payout.</p>
+                </form>
+              </div>
+            </section>
+
+            <div class="stack">
+              <section class="panel" aria-labelledby="vendor-payout-summary-title">
+                <div class="panel-head">
+                  <div>
+                    <h3 id="vendor-payout-summary-title">Payout summary</h3>
+                    <p>What is ready and what has been paid</p>
+                  </div>
+                </div>
+                <div class="panel-body">
+                  <div class="profile-rows" id="vendorPayoutSummary"></div>
+                </div>
+              </section>
+
+              <section class="panel" aria-labelledby="vendor-commission-note-title">
+                <div class="panel-head">
+                  <div>
+                    <h3 id="vendor-commission-note-title">Commission</h3>
+                    <p>Your current marketplace rate</p>
+                  </div>
+                </div>
+                <div class="panel-body">
+                  <div class="profile-rows" id="vendorCommissionSummary"></div>
+                  <div class="settings-note mt-md">
+                    <span aria-hidden="true">i</span>
+                    <span>Commission is set by JengaNasi and snapshotted on each order, so past earnings never change when your rate changes.</span>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
         </section>
 
         <section class="view" data-view-panel="settings" id="view-settings" aria-labelledby="vendor-settings-title">
