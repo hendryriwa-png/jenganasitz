@@ -327,6 +327,28 @@ function clearSession() {
   updateAuthUI();
 }
 
+// Drop a dead session without calling the logout endpoint. Sending a
+// deleted/expired JWT to /auth/v1/logout returns 403, which surfaces as a
+// failed request in the console. Removing the stored token locally is enough:
+// the next sign-in creates a fresh session.
+function discardLocalSession() {
+  try { _supabase.auth.stopAutoRefresh?.(); } catch { }
+  try {
+    if (typeof _supabase.auth._removeSession === 'function') {
+      Promise.resolve(_supabase.auth._removeSession()).catch(() => {});
+    }
+  } catch { }
+  try {
+    const keys = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key && /^sb-.*-auth-token(\.\d+)?$/.test(key)) keys.push(key);
+    }
+    keys.forEach(key => localStorage.removeItem(key));
+  } catch { }
+  clearSession();
+}
+
 async function fetchProfileRow(table, userId) {
   const { data, error } = await _supabase.from(table).select('*').eq('id', userId).maybeSingle();
   if (error) {
@@ -548,8 +570,7 @@ async function restoreSession() {
     } else {
       // The account no longer exists, so only clear the local token. A global
       // sign-out would call /auth/v1/logout with a dead JWT and return 403.
-      await _supabase.auth.signOut({ scope: 'local' });
-      clearSession();
+      discardLocalSession();
     }
   } catch (e) {
     console.warn('Session restore failed:', e.message);
