@@ -53,14 +53,20 @@ function serviceHeaders(extra = {}) {
   };
 }
 
-async function isAdmin(user) {
-  if (user && user.app_metadata && user.app_metadata.role === 'admin') return true;
-  const response = await fetch(`${SUPABASE_URL}/rest/v1/admins?id=eq.${encodeURIComponent(user.id)}&select=id`, {
-    headers: serviceHeaders()
-  });
-  if (!response.ok) return false;
+async function adminRole(user) {
+  if (!user || !user.id) return null;
+  const response = await fetch(
+    `${SUPABASE_URL}/rest/v1/admins?id=eq.${encodeURIComponent(user.id)}&select=id,role`,
+    { headers: serviceHeaders() }
+  );
+  if (!response.ok) {
+    // The database registry is authoritative. If it cannot be read, fall
+    // back to app_metadata only for legacy administrators.
+    return user.app_metadata && user.app_metadata.role === 'admin' ? 'main_admin' : null;
+  }
   const rows = await response.json();
-  return Array.isArray(rows) && rows.length > 0;
+  if (!Array.isArray(rows) || !rows.length) return null;
+  return rows[0].role === 'sub_admin' ? 'sub_admin' : 'main_admin';
 }
 
 async function patchRow(table, id, payload) {
@@ -101,7 +107,8 @@ module.exports = async (req, res) => {
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const user = await currentUser(token);
     if (!user || !user.id) return send(res, 401, { error: 'Sign in to continue.' });
-    if (!(await isAdmin(user))) return send(res, 403, { error: 'Administrator access is required.' });
+    const role = await adminRole(user);
+    if (!role) return send(res, 403, { error: 'Administrator access is required.' });
 
     const body = await readBody(req);
     const action = String(body.action || '');
@@ -131,6 +138,9 @@ module.exports = async (req, res) => {
     }
 
     if (action === 'order.status') {
+      if (role !== 'main_admin') {
+        return send(res, 403, { error: 'Only a main administrator can change orders.' });
+      }
       const status = String(body.status || '').toLowerCase();
       if (!ORDER_STATUSES.has(status)) return send(res, 400, { error: 'Invalid order status.' });
       const result = await patchRow('orders', id, { status });

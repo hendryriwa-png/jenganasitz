@@ -159,6 +159,17 @@ function sbInsert(table, data) {
   return _supabase.from(table).insert(data);
 }
 
+function registrationField(form, name) {
+  if (!form || !form.elements) return null;
+  return form.elements.namedItem(name) || null;
+}
+
+function registrationValue(form, name, { trim = true } = {}) {
+  const field = registrationField(form, name);
+  const raw = field && 'value' in field ? String(field.value || '') : '';
+  return trim ? raw.trim() : raw;
+}
+
 function ccKeys(obj) {
   const result = {};
   for (const key in obj) {
@@ -343,8 +354,36 @@ function profileFromRow(role, row, user) {
     profile.phone = row.phone || meta.phone || '';
     profile.region = row.region || meta.region || '';
     profile.vendorType = row.vendor_type || meta.vendorType || '';
+    profile.brela = row.brela || meta.brela || '';
+    profile.licence = row.licence || meta.licence || '';
+    profile.businessLicense = row.business_license || meta.businessLicense || profile.licence;
+    profile.nationalId = row.national_id || meta.nationalId || '';
+    profile.tin = row.tin || meta.tin || '';
+    profile.bankAccount = row.bank_account || meta.bankAccount || '';
+    profile.nationalIdImage = row.national_id_image || '';
+    profile.businessLicenseImage = row.business_license_image || '';
+    profile.brelaImage = row.brela_image || '';
+    profile.tinImage = row.tin_image || '';
+    profile.documents = {
+      nationalId: profile.nationalIdImage,
+      businessLicense: profile.businessLicenseImage,
+      brela: profile.brelaImage,
+      tin: profile.tinImage
+    };
   } else if (role === 'customer') {
     profile.phone = row.phone || meta.phone || '';
+    profile.nationalId = row.national_id || meta.nationalId || '';
+    profile.tin = row.tin || meta.tin || '';
+    profile.paymentAccount = row.payment_account || meta.paymentAccount || '';
+    profile.nationalIdImage = row.national_id_image || '';
+    profile.tinImage = row.tin_image || '';
+    profile.documents = {
+      nationalId: profile.nationalIdImage,
+      tin: profile.tinImage
+    };
+  } else if (role === 'admin') {
+    profile.adminRole = row.role === 'sub_admin' ? 'sub_admin' : 'main_admin';
+    profile.isMainAdmin = profile.adminRole === 'main_admin';
   }
   return profile;
 }
@@ -364,14 +403,15 @@ function profilePayloadFor(user, role) {
       store_name: meta.storeName || name,
       brela: meta.brela || null,
       licence: meta.licence || null,
+      business_license: meta.businessLicense || meta.licence || null,
       national_id: meta.nationalId || null,
       tin: meta.tin || null,
       bank_account: meta.bankAccount || null,
       photo: meta.photo || null,
-      region: meta.region || null,
+      region: meta.region || '',
       lat: Number.isFinite(lat) ? lat : null,
       lng: Number.isFinite(lng) ? lng : null,
-      vendor_type: meta.vendorType || null,
+      vendor_type: meta.vendorType || '',
       role: 'vendor'
     };
   }
@@ -380,9 +420,9 @@ function profilePayloadFor(user, role) {
     email,
     name,
     phone: meta.phone || '',
-    national_id: meta.nationalId || null,
-    tin: meta.tin || null,
-    payment_account: meta.paymentAccount || null,
+    national_id: meta.nationalId || '',
+    tin: meta.tin || '',
+    payment_account: meta.paymentAccount || '',
     role: 'customer'
   };
 }
@@ -395,6 +435,82 @@ async function createProfileIfMissing(user, role) {
     return null;
   }
   return fetchProfileRow(table, user.id);
+}
+
+const REGISTRATION_DOCUMENT_COLUMNS = {
+  vendor: {
+    nationalIdFile: 'national_id_image',
+    businessLicenceFile: 'business_license_image',
+    brelaFile: 'brela_image',
+    tinFile: 'tin_image'
+  },
+  customer: {
+    nationalIdFile: 'national_id_image'
+  }
+};
+
+function registrationDocumentExtension(file) {
+  const byType = {
+    'application/pdf': 'pdf',
+    'image/jpeg': 'jpg',
+    'image/png': 'png',
+    'image/webp': 'webp',
+    'image/gif': 'gif'
+  };
+  if (byType[file.type]) return byType[file.type];
+  const extension = String(file.name || '').split('.').pop().toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 5);
+  return extension || 'bin';
+}
+
+async function uploadRegistrationDocuments(role, userId) {
+  if (!userId || typeof File === 'undefined') return {};
+  const allowed = REGISTRATION_DOCUMENT_COLUMNS[role] || {};
+  const files = Object.entries(regDocData).filter(([, file]) => file instanceof File);
+  if (!files.length) return {};
+
+  const updates = {};
+  for (const [inputName, file] of files) {
+    const column = allowed[inputName];
+    if (!column) continue;
+    const path = `${userId}/documents/${inputName}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${registrationDocumentExtension(file)}`;
+    const { error } = await _supabase.storage
+      .from('user-documents')
+      .upload(path, file, {
+        contentType: file.type || 'application/octet-stream',
+        cacheControl: '3600',
+        upsert: false
+      });
+    if (error) {
+      console.warn(`Document upload failed (${inputName}):`, error.message);
+      continue;
+    }
+    updates[column] = path;
+  }
+
+  if (!Object.keys(updates).length) return {};
+
+  const table = role === 'vendor' ? 'vendors' : 'customers';
+  const { error } = await _supabase.from(table).update(updates).eq('id', userId);
+  if (error) {
+    console.warn('Document paths could not be saved:', error.message);
+    return {};
+  }
+  return updates;
+}
+
+function applyDocumentPaths(profile, paths) {
+  if (!profile || !paths) return profile;
+  profile.nationalIdImage = paths.national_id_image || profile.nationalIdImage || '';
+  profile.businessLicenseImage = paths.business_license_image || profile.businessLicenseImage || '';
+  profile.brelaImage = paths.brela_image || profile.brelaImage || '';
+  profile.tinImage = paths.tin_image || profile.tinImage || '';
+  profile.documents = {
+    nationalId: profile.nationalIdImage || '',
+    businessLicense: profile.businessLicenseImage || '',
+    brela: profile.brelaImage || '',
+    tin: profile.tinImage || ''
+  };
+  return profile;
 }
 
 async function resolveUserProfile(user, { createIfMissing = true } = {}) {
@@ -544,6 +660,11 @@ function resetAuthFlow() {
   selectedVendorType = null;
   regDocData = {};
   vendorUploadedImage = null;
+  ['customerForm', 'vendorForm'].forEach(id => {
+    const form = document.getElementById(id);
+    if (form) form.reset();
+  });
+  document.querySelectorAll('.file-preview').forEach(preview => { preview.innerHTML = ''; });
   updateAuthStepsUI();
   // Only reset the step containers. The customer/vendor/sign-in forms are
   // nested inside these containers and share the .auth-step class, so hiding
@@ -710,25 +831,59 @@ function handleFilePreview(input, previewId) {
   const preview = document.getElementById(previewId);
   if (!preview) return;
   preview.innerHTML = '';
-  Array.from(input.files).forEach(file => {
-    if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
-      showToast('Only images and PDFs allowed', 'danger');
-      return;
-    }
-    if (file.size > 5 * 1024 * 1024) {
-      showToast('File must be under 5MB', 'danger');
-      return;
-    }
-    const item = document.createElement('div');
-    item.className = 'file-preview-item';
-    if (file.type.startsWith('image/')) {
-      const url = URL.createObjectURL(file);
-      item.innerHTML = `<img src="${url}" alt="${esc(file.name)}"><button onclick="this.parentElement.remove();">&times;</button>`;
-    } else {
-      item.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--slate-500)"><svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg></div><small>${esc(file.name)}</small><button onclick="this.parentElement.remove();">&times;</button>`;
-    }
-    preview.appendChild(item);
+  const file = input.files && input.files[0];
+  if (!file) {
+    delete regDocData[input.name];
+    return;
+  }
+  if (!file.type.startsWith('image/') && file.type !== 'application/pdf') {
+    input.value = '';
+    delete regDocData[input.name];
+    showToast('Only images and PDFs allowed', 'danger');
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    input.value = '';
+    delete regDocData[input.name];
+    showToast('File must be under 5MB', 'danger');
+    return;
+  }
+
+  regDocData[input.name] = file;
+
+  const item = document.createElement('div');
+  item.className = 'file-preview-item';
+
+  if (file.type.startsWith('image/')) {
+    const url = URL.createObjectURL(file);
+    const image = document.createElement('img');
+    image.src = url;
+    image.alt = file.name;
+    image.onload = () => URL.revokeObjectURL(url);
+    item.appendChild(image);
+  } else {
+    const placeholder = document.createElement('div');
+    placeholder.className = 'file-preview-pdf';
+    placeholder.innerHTML = '<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>';
+    item.appendChild(placeholder);
+    const label = document.createElement('small');
+    label.textContent = file.name;
+    item.appendChild(label);
+  }
+
+  const remove = document.createElement('button');
+  remove.type = 'button';
+  remove.className = 'file-preview-remove';
+  remove.setAttribute('aria-label', `Remove ${file.name}`);
+  remove.innerHTML = '&times;';
+  remove.addEventListener('click', () => {
+    input.value = '';
+    delete regDocData[input.name];
+    item.remove();
+    input.dispatchEvent(new Event('change', { bubbles: true }));
   });
+  item.appendChild(remove);
+  preview.appendChild(item);
 }
 
 // ============ REGION SELECTS ============
@@ -1903,7 +2058,6 @@ function renderStorefront() {
   renderRecentlyViewed();
   updateWishlistUI();
   handleSupplierHash();
-  updateCalculator();
 }
 
 function setStatValue(id, value) {
@@ -2751,12 +2905,12 @@ async function handleSignIn(e) {
 async function handleCustomerRegister(e) {
   e.preventDefault();
   const form = e.target;
-  const email = form.email.value.trim().toLowerCase();
-  const password = form.password.value;
-  const name = form.name.value.trim();
-  const phone = form.phone.value.trim();
+  const email = registrationValue(form, 'email').toLowerCase();
+  const password = registrationValue(form, 'password', { trim: false });
+  const name = registrationValue(form, 'name');
+  const phone = registrationValue(form, 'phone');
   if (!email || !password || !name || !phone) { showToast('Please fill in all fields', 'danger'); return; }
-  if (!form.agreeTerms?.checked) { showToast('You must agree to the Terms & Conditions', 'danger'); return; }
+  if (!registrationField(form, 'agreeTerms')?.checked) { showToast('You must agree to the Terms & Conditions', 'danger'); return; }
   showLoading('Creating account...');
   try {
     if (demoMode) {
@@ -2771,9 +2925,9 @@ async function handleCustomerRegister(e) {
         options: {
           data: {
             name, role: 'customer', phone,
-            nationalId: form.nationalId?.value?.trim() || null,
-            tin: form.tin?.value?.trim() || null,
-            paymentAccount: form.paymentAccount?.value?.trim() || null
+            nationalId: registrationValue(form, 'nationalId') || null,
+            tin: registrationValue(form, 'tin') || null,
+            paymentAccount: registrationValue(form, 'paymentAccount') || null
           }
         }
       });
@@ -2789,6 +2943,11 @@ async function handleCustomerRegister(e) {
       if (!profile || !profile.persisted) {
         throw new Error('Your account was created, but your profile could not be saved. Please contact support.');
       }
+      const uploaded = await uploadRegistrationDocuments('customer', authData.user.id);
+      applyDocumentPaths(profile, uploaded);
+      if (Object.keys(regDocData).length && !Object.keys(uploaded).length) {
+        showToast('Your account was created, but the document could not be uploaded. You can add it later.', 'warning', 7000);
+      }
       currentUser = profile;
     }
     closeModal('authModal');
@@ -2799,7 +2958,7 @@ async function handleCustomerRegister(e) {
     vendorUploadedImage = null;
     resetVendorTypePicker();
     resetCustomerTypePicker();
-    document.querySelectorAll('[id^=reg][id$=Preview]').forEach(img => img.style.display = 'none');
+    document.querySelectorAll('.file-preview').forEach(preview => { preview.innerHTML = ''; });
     showToast('Welcome, ' + currentUser.name.split(' ')[0] + '!');
     openCustomerDashboard();
     renderProducts();
@@ -2811,20 +2970,20 @@ async function handleCustomerRegister(e) {
 async function handleVendorRegister(e) {
   e.preventDefault();
   const form = e.target;
-  const email = form.email.value.trim().toLowerCase();
-  const password = form.password.value;
-  const name = form.fullName.value.trim();
-  const phone = form.phone.value.trim();
+  const email = registrationValue(form, 'email').toLowerCase();
+  const password = registrationValue(form, 'password', { trim: false });
+  const name = registrationValue(form, 'fullName');
+  const phone = registrationValue(form, 'phone');
   if (!email || !password || !name || !phone) { showToast('Please fill in all fields', 'danger'); return; }
-  const agreeEl = form.agreeTerms;
+  const agreeEl = registrationField(form, 'agreeTerms');
   if (!agreeEl || !agreeEl.checked) { showToast('You must agree to the Terms & Conditions', 'danger'); return; }
-  const storeName = form.storeName.value.trim() || name;
+  const storeName = registrationValue(form, 'storeName') || name;
   showLoading('Creating account...');
   try {
     if (demoMode) {
       if (findDemoUser(email)) { showToast('Email already registered', 'danger'); return; }
       const hashedPw = await hashPasswordV2(password);
-      const user = { email, password: await hashPasswordV2(password), name, role: 'vendor', storeName, phone, createdAt: new Date().toISOString() };
+      const user = { email, password: hashedPw, name, role: 'vendor', storeName, phone, createdAt: new Date().toISOString() };
       addDemoUser(user);
       currentUser = { name: storeName, email, role: 'vendor', vendorEmail: email };
     } else {
@@ -2834,15 +2993,16 @@ async function handleVendorRegister(e) {
           data: {
             name, role: 'vendor', storeName, phone,
             vendorType: selectedVendorType || null,
-            brela: form.brela?.value?.trim() || null,
-            licence: form.licence?.value?.trim() || null,
-            nationalId: form.vendorNationalId?.value?.trim() || null,
-            tin: form.vendorTin?.value?.trim() || null,
-            bankAccount: form.vendorBank?.value?.trim() || null,
+            brela: registrationValue(form, 'brela') || null,
+            licence: registrationValue(form, 'licence') || null,
+            businessLicense: registrationValue(form, 'licence') || null,
+            nationalId: registrationValue(form, 'nationalId') || null,
+            tin: registrationValue(form, 'tin') || null,
+            bankAccount: registrationValue(form, 'bankAccount') || null,
             photo: vendorUploadedImage || null,
-            region: form.region?.value?.trim() || null,
-            lat: form.vendorLat?.value ? parseFloat(form.vendorLat.value) || null : null,
-            lng: form.vendorLng?.value ? parseFloat(form.vendorLng.value) || null : null
+            region: registrationValue(form, 'region') || null,
+            lat: registrationValue(form, 'vendorLat') ? parseFloat(registrationValue(form, 'vendorLat')) || null : null,
+            lng: registrationValue(form, 'vendorLng') ? parseFloat(registrationValue(form, 'vendorLng')) || null : null
           }
         }
       });
@@ -2858,6 +3018,11 @@ async function handleVendorRegister(e) {
       if (!profile || !profile.persisted) {
         throw new Error('Your account was created, but your vendor profile could not be saved. Please contact support.');
       }
+      const uploaded = await uploadRegistrationDocuments('vendor', authData.user.id);
+      applyDocumentPaths(profile, uploaded);
+      if (Object.keys(regDocData).length && !Object.keys(uploaded).length) {
+        showToast('Your vendor account was created, but the documents could not be uploaded. You can add them later.', 'warning', 7000);
+      }
       currentUser = profile;
     }
     closeModal('authModal');
@@ -2868,7 +3033,7 @@ async function handleVendorRegister(e) {
     vendorUploadedImage = null;
     resetVendorTypePicker();
     resetCustomerTypePicker();
-    document.querySelectorAll('[id^=reg][id$=Preview]').forEach(img => img.style.display = 'none');
+    document.querySelectorAll('.file-preview').forEach(preview => { preview.innerHTML = ''; });
     showToast('Welcome, ' + currentUser.name.split(' ')[0] + '!');
     openVendorDashboard();
     renderProducts();
@@ -2931,366 +3096,6 @@ function renderCategoryChips() {
 
 function initPush() {
   // placeholder
-}
-
-// ============ BUILD CALCULATOR ============
-const CALC_FALLBACK_RATES = {
-  cement: {rate: 18500, rateUnit: 'bag', source: 'Market benchmark'},
-  sand: {rate: 45000, rateUnit: 'tonne', source: 'Market benchmark'},
-  aggregate: {rate: 60000, rateUnit: 'tonne', source: 'Market benchmark'},
-  steel: {rate: 3000, rateUnit: 'kg', source: 'Market benchmark'},
-  blocks: {rate: 3200, rateUnit: 'piece', source: 'Market benchmark'}
-};
-
-const CALC_ITEM_META = {
-  cement: {label: 'Cement', icon: 'C', shop: 'cement', qtyUnit: 'bags'},
-  sand: {label: 'Sand', icon: 'S', shop: 'sand', qtyUnit: 't'},
-  aggregate: {label: 'Aggregate', icon: 'A', shop: 'stone', qtyUnit: 't'},
-  steel: {label: 'Reinforcement steel', icon: 'R', shop: 'rebar', qtyUnit: 'kg'},
-  blocks: {label: 'Concrete blocks', icon: 'B', shop: 'blocks', qtyUnit: 'pcs'}
-};
-
-let calcProject = 'slab';
-let calcUpdateTimer = null;
-
-function calcReadNumber(id) {
-  const input = document.getElementById(id);
-  if (!input) return NaN;
-  return Number(input.value);
-}
-
-function calcWasteFactor() {
-  const waste = Number(document.getElementById('calcWaste')?.value || 0);
-  return 1 + (Number.isFinite(waste) ? waste : 0) / 100;
-}
-
-function calcWastePercent() {
-  return Math.round((calcWasteFactor() - 1) * 100);
-}
-
-function calcFormatNumber(value, decimals = 1) {
-  const number = Number(value);
-  if (!Number.isFinite(number)) return '0';
-  return new Intl.NumberFormat('en-TZ', {maximumFractionDigits: decimals}).format(number);
-}
-
-function calcLiveRate(kind) {
-  if (!Array.isArray(allProducts) || !allProducts.length) return null;
-  const products = allProducts.filter(product => {
-    const price = Number(product.price);
-    const stock = product.stock;
-    return Number.isFinite(price) && price > 0 && (stock === undefined || stock === null || Number(stock) > 0);
-  });
-  const unitOf = product => String(product.unit || '').toLowerCase();
-  const priceOf = product => Number(product.price);
-  let best = null;
-
-  const consider = (product, rate, rateUnit) => {
-    if (!Number.isFinite(rate) || rate <= 0) return;
-    if (!best || rate < best.rate) {
-      best = {
-        rate,
-        rateUnit,
-        source: String(product.vendor || product.brand || 'Live listing').trim()
-      };
-    }
-  };
-
-  if (kind === 'cement') {
-    products
-      .filter(product => String(product.category || '').toLowerCase() === 'cement' && /bag/.test(unitOf(product)))
-      .forEach(product => consider(product, priceOf(product), 'bag'));
-  } else if (kind === 'blocks') {
-    products
-      .filter(product => /block|brick/i.test(product.name || '') && /piece|pc|unit/i.test(unitOf(product)))
-      .forEach(product => consider(product, priceOf(product), 'piece'));
-  } else if (kind === 'steel') {
-    products
-      .filter(product => /rebar|reinforcement|steel rod|steel bar/i.test(product.name || '') && !/pipe|sheet|mesh/i.test(product.name || ''))
-      .forEach(product => {
-        const unit = unitOf(product);
-        if (/kg/.test(unit)) {
-          consider(product, priceOf(product), 'kg');
-        } else if (/ton/.test(unit)) {
-          consider(product, priceOf(product) / 1000, 'kg');
-        } else if (/piece|bar|length|unit/.test(unit)) {
-          const diameter = Number(String(product.name || '').match(/(\d+(?:\.\d+)?)\s*mm/i)?.[1]) || 12;
-          const kgPerBar = (diameter * diameter / 162) * 12;
-          consider(product, priceOf(product) / kgPerBar, 'kg');
-        }
-      });
-  } else if (kind === 'sand') {
-    products
-      .filter(product => /sand/i.test(product.name || ''))
-      .forEach(product => {
-        const unit = unitOf(product);
-        if (/ton/.test(unit)) consider(product, priceOf(product), 'tonne');
-        else if (/m3|m³|cubic/.test(unit)) consider(product, priceOf(product) / 1.6, 'tonne');
-        else if (/bag/.test(unit)) consider(product, priceOf(product) * 20, 'tonne');
-      });
-  } else if (kind === 'aggregate') {
-    products
-      .filter(product => /aggregate|gravel|crushed|ballast/i.test(product.name || ''))
-      .forEach(product => {
-        const unit = unitOf(product);
-        if (/ton/.test(unit)) consider(product, priceOf(product), 'tonne');
-        else if (/m3|m³|cubic/.test(unit)) consider(product, priceOf(product) / 1.5, 'tonne');
-        else if (/bag/.test(unit)) consider(product, priceOf(product) * 20, 'tonne');
-      });
-  }
-
-  return best;
-}
-
-function calcRates() {
-  const rates = {};
-  Object.keys(CALC_FALLBACK_RATES).forEach(kind => {
-    const live = calcLiveRate(kind);
-    rates[kind] = live ? {...live, live: true} : {...CALC_FALLBACK_RATES[kind], live: false};
-  });
-  return rates;
-}
-
-function calcItem(key, quantity, rates) {
-  const meta = CALC_ITEM_META[key];
-  return {
-    key,
-    label: meta.label,
-    icon: meta.icon,
-    shop: meta.shop,
-    qtyUnit: meta.qtyUnit,
-    quantity,
-    rate: rates[key].rate,
-    rateUnit: rates[key].rateUnit,
-    live: rates[key].live,
-    source: rates[key].source
-  };
-}
-
-function calcConcrete() {
-  const length = calcReadNumber('calcSlabLength');
-  const width = calcReadNumber('calcSlabWidth');
-  const thickness = calcReadNumber('calcSlabThickness');
-  if (![length, width, thickness].every(value => Number.isFinite(value) && value > 0)) return null;
-
-  const mix = document.getElementById('calcSlabMix')?.value || '1:2:4';
-  const ratio = mix === '1:1.5:3' ? [1, 1.5, 3] : [1, 2, 4];
-  const ratioSum = ratio.reduce((sum, value) => sum + value, 0);
-  const waste = calcWasteFactor();
-  const wetVolume = length * width * (thickness / 100);
-  const dryVolume = wetVolume * 1.54;
-  const rates = calcRates();
-
-  const cementBags = Math.ceil((dryVolume * ratio[0] / ratioSum) * 1440 / 50 * waste);
-  const sandTonnes = Math.ceil((dryVolume * ratio[1] / ratioSum) * 1.6 * waste * 10) / 10;
-  const aggregateTonnes = Math.ceil((dryVolume * ratio[2] / ratioSum) * 1.5 * waste * 10) / 10;
-  const steelKg = document.getElementById('calcSlabSteel')?.checked
-    ? Math.ceil(wetVolume * 80 * waste)
-    : 0;
-
-  const items = [
-    calcItem('cement', cementBags, rates),
-    calcItem('sand', sandTonnes, rates),
-    calcItem('aggregate', aggregateTonnes, rates)
-  ];
-  if (steelKg > 0) items.push(calcItem('steel', steelKg, rates));
-
-  return {
-    title: 'Concrete slab estimate',
-    summary: `${calcFormatNumber(length)}m × ${calcFormatNumber(width)}m × ${calcFormatNumber(thickness)}cm · ${mix === '1:1.5:3' ? 'C25' : 'C20'} mix`,
-    items
-  };
-}
-
-function calcWall() {
-  const length = calcReadNumber('calcWallLength');
-  const height = calcReadNumber('calcWallHeight');
-  if (![length, height].every(value => Number.isFinite(value) && value > 0)) return null;
-
-  const blockValue = document.getElementById('calcWallBlock')?.value || '400x200x200';
-  const [blockLength, blockHeight, blockWidth] = blockValue.split('x').map(Number);
-  const withPlaster = Boolean(document.getElementById('calcWallPlaster')?.checked);
-  const waste = calcWasteFactor();
-  const rates = calcRates();
-  const wallArea = length * height;
-  const blockArea = ((blockLength + 10) / 1000) * ((blockHeight + 10) / 1000);
-  const blocks = Math.ceil(wallArea / blockArea * waste);
-
-  const wallMortarWet = wallArea * (blockWidth / 1000) * 0.06;
-  const plasterWet = withPlaster ? wallArea * 2 * 0.015 : 0;
-  const wallMortarDry = wallMortarWet * 1.33;
-  const plasterDry = plasterWet * 1.33;
-  const cementVolume = wallMortarDry * (1 / 6) + plasterDry * (1 / 5);
-  const sandVolume = wallMortarDry * (5 / 6) + plasterDry * (4 / 5);
-  const cementBags = Math.ceil(cementVolume * 1440 / 50 * waste);
-  const sandTonnes = Math.ceil(sandVolume * 1.6 * waste * 10) / 10;
-
-  return {
-    title: 'Block wall estimate',
-    summary: `${calcFormatNumber(length)}m × ${calcFormatNumber(height)}m wall · ${blockWidth === 150 ? '4 inch' : '6 inch'} blocks${withPlaster ? ' · plaster both sides' : ''}`,
-    items: [
-      calcItem('blocks', blocks, rates),
-      calcItem('cement', cementBags, rates),
-      calcItem('sand', sandTonnes, rates)
-    ]
-  };
-}
-
-function calcPlaster() {
-  const area = calcReadNumber('calcPlasterArea');
-  const thickness = calcReadNumber('calcPlasterThickness');
-  if (![area, thickness].every(value => Number.isFinite(value) && value > 0)) return null;
-
-  const mix = document.getElementById('calcPlasterMix')?.value || '1:4';
-  const ratio = mix === '1:6' ? [1, 6] : [1, 4];
-  const ratioSum = ratio.reduce((sum, value) => sum + value, 0);
-  const waste = calcWasteFactor();
-  const rates = calcRates();
-  const wetVolume = area * (thickness / 1000);
-  const dryVolume = wetVolume * 1.33;
-  const cementBags = Math.ceil((dryVolume * ratio[0] / ratioSum) * 1440 / 50 * waste);
-  const sandTonnes = Math.ceil((dryVolume * ratio[1] / ratioSum) * 1.6 * waste * 10) / 10;
-
-  return {
-    title: 'Plaster estimate',
-    summary: `${calcFormatNumber(area)}m² · ${calcFormatNumber(thickness)}mm thick · ${mix} mix`,
-    items: [
-      calcItem('cement', cementBags, rates),
-      calcItem('sand', sandTonnes, rates)
-    ]
-  };
-}
-
-function calcEmptyHtml(message) {
-  return `<div class="calc-result-empty">
-      <span class="calc-result-empty-icon" aria-hidden="true"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><line x1="8" y1="6" x2="16" y2="6"/><line x1="8" y1="11" x2="8" y2="11"/><line x1="12" y1="11" x2="12" y2="11"/><line x1="16" y1="11" x2="16" y2="11"/><line x1="8" y1="15" x2="8" y2="15"/><line x1="12" y1="15" x2="12" y2="15"/><line x1="16" y1="15" x2="16" y2="15"/><line x1="8" y1="19" x2="12" y2="19"/></svg></span>
-      <h3>Your estimate appears here</h3>
-      <p>${esc(message)}</p>
-    </div>`;
-}
-
-function renderCalculator() {
-  const target = document.getElementById('calcResult');
-  if (!target) return;
-
-  const result = calcProject === 'slab'
-    ? calcConcrete()
-    : calcProject === 'wall'
-      ? calcWall()
-      : calcPlaster();
-
-  if (!result) {
-    target.innerHTML = calcEmptyHtml('Enter valid dimensions to see your estimate.');
-    return;
-  }
-
-  const liveCount = result.items.filter(item => item.live).length;
-  const total = result.items.reduce((sum, item) => sum + item.quantity * item.rate, 0);
-  const liveNote = liveCount
-    ? `${liveCount} of ${result.items.length} rates from live listings`
-    : 'Typical market rates';
-
-  target.innerHTML = `
-    <div class="calc-result-head">
-      <div>
-        <p class="calc-result-kicker">Your estimate</p>
-        <h3>${esc(result.title)}</h3>
-        <p>${esc(result.summary)}</p>
-      </div>
-      <span class="calc-rate-pill">${liveCount ? `${liveCount} live rate${liveCount === 1 ? '' : 's'}` : 'Benchmark rates'}</span>
-    </div>
-    <div class="calc-total">
-      <span>Estimated material cost</span>
-      <strong>${formatPrice(Math.round(total / 1000) * 1000)}</strong>
-      <small>${esc(liveNote)} · delivery and labour excluded</small>
-    </div>
-    <ul class="calc-breakdown">
-      ${result.items.map(item => `
-        <li data-calc-key="${esc(item.key)}">
-          <div class="calc-item-main">
-            <span class="calc-item-icon" aria-hidden="true">${esc(item.icon)}</span>
-            <div>
-              <strong>${esc(item.label)}</strong>
-              <small>${formatPrice(Math.round(item.rate))}/${esc(item.rateUnit)} · ${esc(item.source)}</small>
-            </div>
-          </div>
-          <div class="calc-item-side">
-            <strong>${calcFormatNumber(item.quantity)} ${esc(item.qtyUnit)}</strong>
-            <button type="button" class="calc-shop" onclick="shopCalculatorMaterial('${esc(item.shop)}')" aria-label="Shop ${esc(item.label)} on JengaNasi">Shop</button>
-          </div>
-        </li>`).join('')}
-    </ul>
-    <p class="calc-assumption">Includes a ${calcWastePercent()}% waste allowance. Quantities use standard mix ratios; confirm with your site engineer before ordering.</p>`;
-}
-
-function updateCalculator() {
-  const form = document.getElementById('calculatorForm');
-  if (!form) return;
-  const active = form.querySelector(`[data-calc-fields="${calcProject}"]`);
-  if (!active) return;
-  const invalid = [...active.querySelectorAll('input, select')].some(control => !control.checkValidity());
-  if (invalid) {
-    const target = document.getElementById('calcResult');
-    if (target) target.innerHTML = calcEmptyHtml('Enter valid dimensions to see your estimate.');
-    return;
-  }
-  renderCalculator();
-}
-
-function setCalculatorProject(project) {
-  if (!['slab', 'wall', 'plaster'].includes(project)) return;
-  calcProject = project;
-  document.querySelectorAll('[data-calc-project]').forEach(button => {
-    const active = button.dataset.calcProject === project;
-    button.classList.toggle('is-active', active);
-    button.setAttribute('aria-pressed', String(active));
-  });
-  document.querySelectorAll('[data-calc-fields]').forEach(group => {
-    const active = group.dataset.calcFields === project;
-    group.hidden = !active;
-    group.querySelectorAll('input, select').forEach(control => {
-      control.disabled = !active;
-    });
-  });
-  updateCalculator();
-}
-
-function shopCalculatorMaterial(term) {
-  if (!term) return;
-  setProductFilters({search: term}, {scroll: true});
-}
-
-function initCalculator() {
-  const form = document.getElementById('calculatorForm');
-  if (!form || form.dataset.calcReady === '1') return;
-  form.dataset.calcReady = '1';
-
-  form.querySelectorAll('[data-calc-project]').forEach(button => {
-    button.addEventListener('click', () => setCalculatorProject(button.dataset.calcProject));
-  });
-
-  form.addEventListener('submit', event => {
-    event.preventDefault();
-    const active = form.querySelector(`[data-calc-fields="${calcProject}"]`);
-    const invalid = active && [...active.querySelectorAll('input')].some(input => !input.checkValidity());
-    if (invalid) {
-      const target = document.getElementById('calcResult');
-      if (target) target.innerHTML = calcEmptyHtml('Enter valid dimensions to see your estimate.');
-      form.reportValidity();
-      return;
-    }
-    updateCalculator();
-    if (window.innerWidth <= 980) {
-      document.getElementById('calcResult')?.scrollIntoView({behavior: 'smooth', block: 'nearest'});
-    }
-  });
-
-  form.addEventListener('change', () => {
-    clearTimeout(calcUpdateTimer);
-    calcUpdateTimer = setTimeout(updateCalculator, 80);
-  });
-
-  setCalculatorProject('slab');
 }
 
 // ============ DASHBOARD NAVIGATION ============
@@ -3483,7 +3288,6 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   });
 
-  initCalculator();
   applyProductFilters();
   loadProducts();
   populateRegionSelects();

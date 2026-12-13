@@ -7,3 +7,213 @@
   --accent-text: #b45309;
   --accent-contrast: #0f172a;
 }
+
+/* ---------- Role + administrator team ---------- */
+
+.role-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid rgba(var(--accent-rgb), 0.38);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  font-size: 0.71rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+}
+
+body.is-sub-admin .role-badge {
+  border-color: #bfdbfe;
+  background: var(--info-soft);
+  color: var(--info-ink);
+}
+
+.admin-role-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--info-soft);
+  color: var(--info-ink);
+  font-size: 0.7rem;
+  font-weight: 800;
+  white-space: nowrap;
+}
+
+.admin-role-pill.is-main {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.admin-form {
+  display: grid;
+  gap: 14px;
+}
+
+.admin-form .field > span,
+.cleanup-range .field > span {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--ink-soft);
+  letter-spacing: 0.01em;
+}
+
+.admin-form .form-actions {
+  margin-top: 2px;
+}
+
+/* ---------- Data cleanup ---------- */
+
+.cleanup-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.cleanup-range .field {
+  flex: 1 1 170px;
+  max-width: 230px;
+}
+
+.cleanup-preview-btn {
+  min-height: 42px;
+}
+
+.cleanup-preview {
+  margin: 2px 0 18px;
+}
+
+.cleanup-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 8px;
+}
+
+.cleanup-card {
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel-soft);
+}
+
+.cleanup-card span {
+  display: block;
+  color: var(--muted);
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}
+
+.cleanup-card strong {
+  display: block;
+  margin: 4px 0 2px;
+  font-size: 1.55rem;
+  line-height: 1.1;
+}
+
+.cleanup-card small {
+  color: var(--muted);
+  font-size: 0.73rem;
+}
+
+.cleanup-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 4px 0 18px;
+}
+
+.panel-note {
+  margin: 0;
+  padding: 0 20px 18px;
+}
+
+/* ---------- Account documents ---------- */
+
+.detail-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.doc-list {
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+  list-style: none;
+}
+
+.doc-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.86rem;
+}
+
+.doc-row:last-child {
+  border-bottom: 0;
+}
+
+.doc-state {
+  display: inline-flex;
+  align-items: center;
+}
+
+.doc-state.is-muted {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+@media (max-width: 900px) {
+  .cleanup-cards {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .role-badge {
+    display: none;
+  }
+
+  .cleanup-range {
+    align-items: stretch;
+  }
+
+  .cleanup-range .field {
+    max-width: none;
+    flex-basis: 100%;
+  }
+
+  .cleanup-preview-btn {
+    width: 100%;
+  }
+
+  .cleanup-cards {
+    grid-template-columns: 1fr;
+  }
+
+  .cleanup-actions .btn {
+    width: 100%;
+  }
+
+  .doc-row {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .panel-note {
+    padding: 0 16px 16px;
+  }
+}

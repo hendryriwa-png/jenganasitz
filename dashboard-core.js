@@ -689,8 +689,40 @@
       profile.photo = record.photo || metadata.photo || '';
       profile.avatar = profile.avatar || profile.photo;
       profile.commissionRate = Number(record.commission_rate) || 0;
+      profile.brela = record.brela || metadata.brela || '';
+      profile.licence = record.licence || metadata.licence || '';
+      profile.businessLicense = record.business_license || metadata.businessLicense || profile.licence;
+      profile.nationalId = record.national_id || metadata.nationalId || '';
+      profile.tin = record.tin || metadata.tin || '';
+      profile.bankAccount = record.bank_account || metadata.bankAccount || '';
+      profile.payoutMethod = record.payout_method || '';
+      profile.payoutAccountName = record.payout_account_name || '';
+      profile.payoutAccountNumber = record.payout_account_number || '';
+      profile.payoutBank = record.payout_bank || '';
+      profile.nationalIdImage = record.national_id_image || '';
+      profile.businessLicenseImage = record.business_license_image || '';
+      profile.brelaImage = record.brela_image || '';
+      profile.tinImage = record.tin_image || '';
+      profile.documents = {
+        nationalId: profile.nationalIdImage,
+        businessLicense: profile.businessLicenseImage,
+        brela: profile.brelaImage,
+        tin: profile.tinImage
+      };
     } else if (role === 'customer') {
       profile.phone = record.phone || metadata.phone || '';
+      profile.nationalId = record.national_id || metadata.nationalId || '';
+      profile.tin = record.tin || metadata.tin || '';
+      profile.paymentAccount = record.payment_account || metadata.paymentAccount || '';
+      profile.nationalIdImage = record.national_id_image || '';
+      profile.tinImage = record.tin_image || '';
+      profile.documents = {
+        nationalId: profile.nationalIdImage,
+        tin: profile.tinImage
+      };
+    } else if (role === 'admin') {
+      profile.adminRole = record.role === 'sub_admin' ? 'sub_admin' : 'main_admin';
+      profile.isMainAdmin = profile.adminRole === 'main_admin';
     }
     return profile;
   }
@@ -892,6 +924,9 @@
   function applyIdentity(profile) {
     if (!profile) return;
     const meta = ROLE_META[profile.role] || ROLE_META.customer;
+    const roleLabel = profile.role === 'admin'
+      ? (profile.adminRole === 'sub_admin' ? 'Sub-administrator' : 'Main administrator')
+      : meta.label;
     const displayName = profile.role === 'vendor' ? (profile.storeName || profile.name) : profile.name;
     const firstName = String(displayName || 'there').trim().split(/\s+/)[0] || 'there';
     const avatarText = initials(displayName);
@@ -899,7 +934,7 @@
     $$('[data-user-name]').forEach(element => { element.textContent = displayName || 'Account'; });
     $$('[data-user-first-name]').forEach(element => { element.textContent = firstName; });
     $$('[data-user-email]').forEach(element => { element.textContent = profile.email || ''; });
-    $$('[data-user-role]').forEach(element => { element.textContent = meta.label; });
+    $$('[data-user-role]').forEach(element => { element.textContent = roleLabel; });
     $$('[data-user-initials]').forEach(element => {
       const avatarUrl = safeUrl(profile.avatar);
       element.innerHTML = '';
@@ -1360,6 +1395,8 @@
     boot,
     client,
     supabase: client,
+    SUPABASE_URL,
+    SUPABASE_ANON_KEY,
     state,
     roleMeta: ROLE_META,
     regions: REGIONS,

@@ -12,6 +12,9 @@
     products: [],
     orders: [],
     paymentAccounts: [],
+    paymentRecords: [],
+    admins: [],
+    cleanupPreview: null,
     bound: false,
     loaded: false
   };
@@ -28,6 +31,8 @@
   async function init() {
     fillCategoryFilter();
     bindEvents();
+    applyRoleUi();
+    setDefaultCleanupDates();
     await loadData();
   }
 
@@ -37,6 +42,36 @@
 
   function lower(value) {
     return String(value || '').trim().toLowerCase();
+  }
+
+  function currentProfile() {
+    return JN.state.user || {};
+  }
+
+  function isMainAdmin() {
+    // A missing flag only happens before the profile is resolved; treat it
+    // as main so the existing administrator is never locked out by a cache.
+    return currentProfile().isMainAdmin !== false;
+  }
+
+  function requireMainAdmin(message) {
+    if (isMainAdmin()) return true;
+    JN.toast(message || 'Only the main administrator can make this change.', 'warning');
+    return false;
+  }
+
+  function applyRoleUi() {
+    const main = isMainAdmin();
+    document.querySelectorAll('[data-main-admin-only]').forEach(element => {
+      element.hidden = !main;
+      if ('disabled' in element && element.matches('button')) element.disabled = !main;
+    });
+    document.querySelectorAll('[data-sub-admin-only]').forEach(element => {
+      element.hidden = main;
+    });
+    document.body.classList.toggle('is-sub-admin', !main);
+    const badge = document.getElementById('adminRoleBadge');
+    if (badge) badge.textContent = main ? 'Main administrator' : 'Sub-administrator';
   }
 
   function fillCategoryFilter() {
@@ -85,6 +120,20 @@
         if (search) search.value = element.dataset.email || '';
         renderProducts();
         if (location.hash !== '#products') location.hash = 'products';
+      } else if (action === 'view-user') {
+        showUserDetail(element.dataset.kind, element.dataset.id);
+      } else if (action === 'preview-cleanup') {
+        previewCleanup();
+      } else if (action === 'cleanup-products') {
+        runCleanup('products');
+      } else if (action === 'cleanup-users') {
+        runCleanup('users');
+      } else if (action === 'cleanup-orders') {
+        runCleanup('orders');
+      } else if (action === 'cleanup-payments') {
+        runCleanup('payments');
+      } else if (action === 'remove-admin') {
+        removeAdmin(element.dataset.id);
       }
     });
 
@@ -107,6 +156,10 @@
     if (orderStatus) orderStatus.addEventListener('change', renderOrders);
 
     document.addEventListener('submit', event => {
+      if (event.target.closest('#subAdminForm')) {
+        createSubAdmin(event);
+        return;
+      }
       const form = event.target.closest('.payment-account-form');
       if (!form) return;
       savePaymentAccount(event, form);
@@ -120,11 +173,11 @@
     try {
       const results = await JN.withTimeout(Promise.all([
         JN.client.from('customers')
-          .select('id,name,email,phone,verified,suspended,joined_at')
+          .select('id,name,email,phone,verified,suspended,joined_at,national_id,tin,payment_account,national_id_image,tin_image')
           .order('joined_at', { ascending: false })
           .limit(300),
         JN.client.from('vendors')
-          .select('id,name,store_name,email,phone,region,photo,vendor_type,verified,suspended,joined_at,commission_rate,payout_method,payout_account_name,payout_account_number,payout_bank')
+          .select('id,name,store_name,email,phone,region,photo,vendor_type,verified,suspended,joined_at,commission_rate,payout_method,payout_account_name,payout_account_number,payout_bank,brela,licence,business_license,national_id,tin,bank_account,national_id_image,business_license_image,brela_image,tin_image')
           .order('joined_at', { ascending: false })
           .limit(300),
         JN.client.from('products')
@@ -137,7 +190,14 @@
           .limit(300),
         JN.client.from('payment_accounts')
           .select('id,method,label,account_name,account_number,instructions,active,collects_to_platform,sort_order,updated_at')
-          .order('sort_order', { ascending: true })
+          .order('sort_order', { ascending: true }),
+        JN.client.from('admins')
+          .select('id,email,name,role,created_at,created_by')
+          .order('created_at', { ascending: true }),
+        JN.client.from('payment_records')
+          .select('id,order_id,group_id,vendor_email,customer_email,amount,commission,method,status,reference,payer_phone,paid_at,recorded_at,updated_at')
+          .order('paid_at', { ascending: false, nullsFirst: false })
+          .limit(300)
       ]), 30000, 'Loading the admin console took too long. Please try again.');
 
       const failures = results.filter(result => result.error);
@@ -153,8 +213,11 @@
       state.products = results[2].error ? [] : (results[2].data || []);
       state.orders = results[3].error ? [] : (results[3].data || []);
       state.paymentAccounts = results[4].error ? [] : (results[4].data || []);
+      state.admins = results[5].error ? [] : (results[5].data || []);
+      state.paymentRecords = results[6].error ? [] : (results[6].data || []);
       state.loaded = true;
 
+      applyRoleUi();
       renderAll();
     } catch (error) {
       console.error('Admin dashboard load failed:', error);
@@ -197,6 +260,9 @@
     renderProducts();
     renderOrders();
     renderPayments();
+    renderAdmins();
+    renderPaymentRecords();
+    renderCleanupPreview();
     updateNavCounts();
   }
 
@@ -531,6 +597,7 @@
           <td>${JN.esc(JN.formatDate(vendor.joined_at))}</td>
           <td>
             <div class="table-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-action="view-user" data-kind="vendor" data-id="${JN.esc(vendor.id)}">Details</button>
               <button type="button" class="btn btn-ghost btn-sm" data-action="filter-vendor-products" data-email="${JN.esc(vendor.email || '')}">Products</button>
               ${suspendAction}
               ${mainAction}
@@ -593,7 +660,10 @@
         <td>${JN.esc(JN.formatDate(customer.joined_at))}</td>
         <td>${customer.suspended ? JN.statusPill('suspended', 'Suspended') : JN.statusPill('active', 'Active')}</td>
         <td class="is-right">
-          <button type="button" class="btn ${customer.suspended ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="toggle-customer-suspend" data-id="${JN.esc(customer.id)}" data-suspended="${customer.suspended ? 'true' : 'false'}">${customer.suspended ? 'Reactivate' : 'Suspend'}</button>
+          <div class="table-actions">
+            <button type="button" class="btn btn-ghost btn-sm" data-action="view-user" data-kind="customer" data-id="${JN.esc(customer.id)}">Details</button>
+            <button type="button" class="btn ${customer.suspended ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="toggle-customer-suspend" data-id="${JN.esc(customer.id)}" data-suspended="${customer.suspended ? 'true' : 'false'}">${customer.suspended ? 'Reactivate' : 'Suspend'}</button>
+          </div>
         </td>
       </tr>`).join('')}</tbody>
     </table>`;
@@ -895,10 +965,10 @@
           <div><span>Submitted</span><strong>${JN.esc(JN.formatDateTime(payment.submitted_at))}</strong></div>
         </div>
         ${payment.customer_note ? `<p class="field-hint">Customer note: ${JN.esc(payment.customer_note)}</p>` : ''}
-        <div class="payment-queue-actions">
+        ${isMainAdmin() ? `<div class="payment-queue-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="review-payment" data-group="${JN.esc(group.key)}" data-approve="true">Approve payment</button>
           <button type="button" class="btn btn-danger btn-sm" data-action="review-payment" data-group="${JN.esc(group.key)}" data-approve="false">Reject</button>
-        </div>
+        </div>` : '<p class="field-hint">Read-only: a main administrator reviews payment references.</p>'}
       </article>`;
     }).join('')}</div>`;
   }
@@ -907,6 +977,7 @@
     const target = document.getElementById('paymentAccounts');
     if (!target) return;
 
+    const canEdit = isMainAdmin();
     const accounts = state.paymentAccounts.slice().sort((a, b) =>
       (Number(a.sort_order) || 0) - (Number(b.sort_order) || 0));
 
@@ -918,14 +989,15 @@
     target.innerHTML = `<div class="account-grid">${accounts.map(account => {
       const collects = account.collects_to_platform !== false;
       const ready = Boolean(account.account_name && account.account_number);
-      return `<form class="payment-account-form account-card" data-id="${JN.esc(account.id)}" data-collects="${collects}" novalidate>
+      const disabled = canEdit ? '' : ' disabled';
+      return `<form class="payment-account-form account-card" data-id="${JN.esc(account.id)}" data-collects="${collects}" data-readonly="${canEdit ? 'false' : 'true'}" novalidate>
         <div class="account-card-head">
           <div>
             <strong>${JN.esc(account.label || JN.paymentLabel(account.method))}</strong>
             <span class="table-sub">${collects ? 'Collected by JengaNasi, paid out to vendors' : 'Paid directly to the vendor'}</span>
           </div>
           <label class="account-active">
-            <input type="checkbox" name="active"${account.active ? ' checked' : ''}>
+            <input type="checkbox" name="active"${account.active ? ' checked' : ''}${disabled}>
             <span>Active</span>
           </label>
         </div>
@@ -933,20 +1005,20 @@
           ${collects ? `
             <label class="field">
               <span>Account name</span>
-              <input name="accountName" type="text" maxlength="120" autocomplete="off" value="${JN.esc(account.account_name || '')}" placeholder="e.g. JengaNasi Tanzania Ltd">
+              <input name="accountName" type="text" maxlength="120" autocomplete="off" value="${JN.esc(account.account_name || '')}" placeholder="e.g. JengaNasi Tanzania Ltd"${disabled}>
             </label>
             <label class="field">
               <span>Account number</span>
-              <input name="accountNumber" type="text" maxlength="60" autocomplete="off" inputmode="text" value="${JN.esc(account.account_number || '')}" placeholder="Mobile money or bank account number">
+              <input name="accountNumber" type="text" maxlength="60" autocomplete="off" inputmode="text" value="${JN.esc(account.account_number || '')}" placeholder="Mobile money or bank account number"${disabled}>
             </label>` : '<p class="field-hint">Cash is handed to the vendor at delivery. The vendor then pays JengaNasi commission.</p>'}
           <label class="field">
             <span>Checkout instructions</span>
-            <textarea name="instructions" rows="2" maxlength="400">${JN.esc(account.instructions || '')}</textarea>
+            <textarea name="instructions" rows="2" maxlength="400"${disabled}>${JN.esc(account.instructions || '')}</textarea>
           </label>
         </div>
         <div class="form-actions">
-          <button type="submit" class="btn btn-primary btn-sm">Save account</button>
-          ${collects ? `<span class="field-hint">${ready ? 'Ready for checkout' : 'Account name and number are required before activation.'}</span>` : ''}
+          ${canEdit ? '<button type="submit" class="btn btn-primary btn-sm">Save account</button>' : '<span class="field-hint">Read-only: a main administrator manages receiving accounts.</span>'}
+          ${collects && canEdit ? `<span class="field-hint">${ready ? 'Ready for checkout' : 'Account name and number are required before activation.'}</span>` : ''}
         </div>
       </form>`;
     }).join('')}</div>`;
@@ -1000,8 +1072,10 @@
           </div>
         </div>
         <div class="settlement-actions">
-          ${row.payoutDue > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-action="payout-vendor" data-email="${JN.esc(row.email)}">Record payout · ${JN.formatPrice(row.payoutDue)}</button>` : ''}
-          ${row.codDue > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="settle-cod-commission" data-email="${JN.esc(row.email)}">Settle cash commission · ${JN.formatPrice(row.codDue)}</button>` : ''}
+          ${isMainAdmin() ? `
+            ${row.payoutDue > 0 ? `<button type="button" class="btn btn-primary btn-sm" data-action="payout-vendor" data-email="${JN.esc(row.email)}">Record payout · ${JN.formatPrice(row.payoutDue)}</button>` : ''}
+            ${row.codDue > 0 ? `<button type="button" class="btn btn-outline btn-sm" data-action="settle-cod-commission" data-email="${JN.esc(row.email)}">Settle cash commission · ${JN.formatPrice(row.codDue)}</button>` : ''}
+          ` : '<span class="field-hint">Read-only: a main administrator records payouts and commission.</span>'}
         </div>
       </article>`;
     }).join('')}</div>`;
@@ -1017,6 +1091,7 @@
     }
 
     const settlements = new Map(settlementRows().map(row => [lower(row.email), row]));
+    const canEdit = isMainAdmin();
     const vendors = state.vendors.slice().sort((a, b) =>
       String(a.store_name || a.name || a.email).localeCompare(String(b.store_name || b.name || b.email)));
 
@@ -1042,10 +1117,12 @@
           <td class="table-money">${JN.formatPrice(stats.commission)}</td>
           <td>
             <label class="sr-only" for="${JN.esc(inputId)}">Commission rate for ${JN.esc(vendor.store_name || vendor.name || vendor.email)}</label>
-            <input id="${JN.esc(inputId)}" class="rate-input" type="number" min="0" max="100" step="0.5" value="${JN.esc(rate)}" inputmode="decimal"> <span class="field-hint">%</span>
+            <input id="${JN.esc(inputId)}" class="rate-input" type="number" min="0" max="100" step="0.5" value="${JN.esc(rate)}" inputmode="decimal"${canEdit ? '' : ' disabled'}> <span class="field-hint">%</span>
           </td>
           <td class="is-right">
-            <button type="button" class="btn btn-outline btn-sm" data-action="save-commission" data-id="${JN.esc(vendor.id)}" data-input="${JN.esc(inputId)}">Save rate</button>
+            ${canEdit
+              ? `<button type="button" class="btn btn-outline btn-sm" data-action="save-commission" data-id="${JN.esc(vendor.id)}" data-input="${JN.esc(inputId)}">Save rate</button>`
+              : '<span class="field-hint">Read-only</span>'}
           </td>
         </tr>`;
       }).join('')}</tbody>
@@ -1062,6 +1139,7 @@
 
   async function reviewPayment(groupId, approve) {
     if (!groupId) return;
+    if (!requireMainAdmin('Only a main administrator can review payments.')) return;
     let note = '';
 
     if (approve) {
@@ -1093,6 +1171,8 @@
 
   async function savePaymentAccount(event, form) {
     event.preventDefault();
+    if (form.dataset.readonly === 'true') return;
+    if (!requireMainAdmin('Only a main administrator can change receiving accounts.')) return;
     const id = form.dataset.id;
     const account = state.paymentAccounts.find(item => String(item.id) === String(id));
     if (!account) {
@@ -1141,6 +1221,7 @@
   }
 
   async function recordVendorPayout(email) {
+    if (!requireMainAdmin('Only a main administrator can record payouts.')) return;
     const row = settlementRows().find(item => lower(item.email) === lower(email));
     if (!row || row.payoutDue <= 0) {
       JN.toast('This vendor has no delivered online orders awaiting payout.', 'warning');
@@ -1175,6 +1256,7 @@
   }
 
   async function settleCodCommission(email) {
+    if (!requireMainAdmin('Only a main administrator can settle commission.')) return;
     const row = settlementRows().find(item => lower(item.email) === lower(email));
     if (!row || row.codDue <= 0) {
       JN.toast('This vendor has no cash commission due.', 'warning');
@@ -1208,6 +1290,7 @@
   }
 
   async function saveCommissionRate(vendorId, value) {
+    if (!requireMainAdmin('Only a main administrator can change commission rates.')) return;
     const vendor = state.vendors.find(item => String(item.id) === String(vendorId));
     if (!vendor) {
       JN.toast('This vendor is no longer available. Refresh the console.', 'warning');
@@ -1307,23 +1390,25 @@
         }).join('') : '<div class="detail-item"><span>No line items recorded.</span></div>'}
       </div>
       <div class="detail-total"><span>Order total</span><strong>${JN.formatPrice(order.total)}</strong></div>
-      ${paymentStatusOf(order) === 'submitted' ? `
+      ${paymentStatusOf(order) === 'submitted' && isMainAdmin() ? `
         <h4 class="detail-section-title">Verify payment</h4>
         <div class="form-actions">
           <button type="button" class="btn btn-primary btn-sm" data-action="review-payment" data-group="${JN.esc(order.group_id || '')}" data-approve="true">Approve payment</button>
           <button type="button" class="btn btn-danger btn-sm" data-action="review-payment" data-group="${JN.esc(order.group_id || '')}" data-approve="false">Reject payment</button>
         </div>` : ''}
-      <h4 class="detail-section-title">Update status</h4>
-      <div class="form-actions">
-        <label class="sr-only" for="adminOrderStatusSelect">Order status</label>
-        <select id="adminOrderStatusSelect" class="select-field" aria-label="Order status">
-          ${['pending', 'confirmed', 'processing', 'delivered', 'cancelled'].map(status =>
-            `<option value="${status}"${lower(order.status) === status ? ' selected' : ''}>${status.charAt(0).toUpperCase() + status.slice(1)}</option>`
-          ).join('')}
-        </select>
-        <button type="button" class="btn btn-primary btn-sm" data-action="update-order-status" data-id="${JN.esc(order.id)}">Save status</button>
-      </div>
-      <p class="field-hint mt-sm">Customers and vendors see status changes immediately.</p>
+      ${isMainAdmin() ? `
+        <h4 class="detail-section-title">Update status</h4>
+        <div class="form-actions">
+          <label class="sr-only" for="adminOrderStatusSelect">Order status</label>
+          <select id="adminOrderStatusSelect" class="select-field" aria-label="Order status">
+            ${['pending', 'confirmed', 'processing', 'delivered', 'cancelled'].map(status =>
+              `<option value="${status}"${lower(order.status) === status ? ' selected' : ''}>${status.charAt(0).toUpperCase() + status.slice(1)}</option>`
+            ).join('')}
+          </select>
+          <button type="button" class="btn btn-primary btn-sm" data-action="update-order-status" data-id="${JN.esc(order.id)}">Save status</button>
+        </div>
+        <p class="field-hint mt-sm">Customers and vendors see status changes immediately.</p>
+      ` : '<p class="field-hint mt-sm">Read-only: a main administrator manages order status and payment verification.</p>'}
     `;
 
     JN.openModal('orderDetailModal');
@@ -1509,6 +1594,7 @@
 
   async function setOrderStatus(orderId, status) {
     if (!orderId || !status) return;
+    if (!requireMainAdmin('Only a main administrator can change an order.')) return;
     const allowed = ['pending', 'confirmed', 'processing', 'delivered', 'cancelled'];
     if (!allowed.includes(status)) return;
     if (status === 'cancelled' && !window.confirm('Cancel this order? The customer and vendor will see it as cancelled.')) {
@@ -1538,12 +1624,469 @@
     }
   }
 
+  function renderAdmins() {
+    const target = document.getElementById('adminsTable');
+    if (!target) return;
+
+    const count = document.getElementById('adminCount');
+    if (count) count.textContent = `${state.admins.length} ${JN.plural(state.admins.length, 'administrator')}`;
+
+    if (!state.admins.length) {
+      target.innerHTML = JN.emptyState('users', 'No administrator records', 'The administrator registry could not be read. Apply the latest migration in Supabase, then refresh.');
+      return;
+    }
+
+    const canManage = isMainAdmin();
+    const admins = state.admins.slice().sort((a, b) => {
+      const rankA = a.role === 'main_admin' ? 0 : 1;
+      const rankB = b.role === 'main_admin' ? 0 : 1;
+      return rankA - rankB || String(a.name || a.email || '').localeCompare(String(b.name || b.email || ''));
+    });
+
+    target.innerHTML = `<table class="data-table">
+      <caption class="sr-only">Administrator team</caption>
+      <thead><tr>
+        <th scope="col">Administrator</th>
+        <th scope="col">Role</th>
+        <th scope="col">Added</th>
+        <th scope="col" class="is-right">Action</th>
+      </tr></thead>
+      <tbody>${admins.map(admin => {
+        const name = admin.name || prettifyEmail(admin.email);
+        const sub = admin.role === 'sub_admin';
+        return `<tr>
+          <td>
+            <div class="table-primary">
+              <span class="avatar avatar-sm" aria-hidden="true">${JN.esc(JN.initials(name))}</span>
+              <div class="table-copy"><strong>${JN.esc(name)}</strong><span>${JN.esc(admin.email || '')}</span></div>
+            </div>
+          </td>
+          <td><span class="admin-role-pill${sub ? '' : ' is-main'}">${sub ? 'Sub-administrator' : 'Main administrator'}</span></td>
+          <td>${JN.esc(JN.formatDate(admin.created_at))}</td>
+          <td class="is-right">
+            ${canManage && sub
+              ? `<button type="button" class="btn btn-danger btn-sm" data-action="remove-admin" data-id="${JN.esc(admin.id)}">Remove access</button>`
+              : '<span class="field-hint">—</span>'}
+          </td>
+        </tr>`;
+      }).join('')}</tbody>
+    </table>`;
+  }
+
+  function renderPaymentRecords() {
+    const target = document.getElementById('paymentRecordsTable');
+    if (!target) return;
+
+    const count = document.getElementById('paymentRecordCount');
+    if (count) count.textContent = `${state.paymentRecords.length} ${JN.plural(state.paymentRecords.length, 'record')}`;
+
+    if (!state.paymentRecords.length) {
+      target.innerHTML = JN.emptyState('money', 'No payment records', 'Payment snapshots appear here after an order is placed, or after the latest migration backfills existing orders.');
+      return;
+    }
+
+    const records = state.paymentRecords.slice(0, 200);
+    target.innerHTML = `<table class="data-table">
+      <caption class="sr-only">Payment records</caption>
+      <thead><tr>
+        <th scope="col">Date</th>
+        <th scope="col">Order</th>
+        <th scope="col">Vendor</th>
+        <th scope="col">Method</th>
+        <th scope="col">Reference</th>
+        <th scope="col">Status</th>
+        <th scope="col" class="is-right">Amount</th>
+      </tr></thead>
+      <tbody>${records.map(record => `<tr>
+        <td>${JN.esc(JN.formatDateTime(record.paid_at || record.recorded_at))}</td>
+        <td>
+          <span class="mono">#${JN.esc(record.group_id || String(record.order_id || '').slice(0, 8))}</span>
+          <span class="table-sub">${JN.esc(record.customer_email || '')}</span>
+        </td>
+        <td>${JN.esc(vendorNameFor(record.vendor_email))}</td>
+        <td>${JN.esc(JN.paymentLabel(record.method))}</td>
+        <td><span class="mono">${JN.esc(record.reference || '—')}</span></td>
+        <td>${JN.paymentStatusPill(lower(record.status || 'pending'))}</td>
+        <td class="is-right table-money">${JN.formatPrice(record.amount)}</td>
+      </tr>`).join('')}</tbody>
+    </table>`;
+  }
+
+  function cleanupDateValue(date) {
+    const pad = value => String(value).padStart(2, '0');
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
+  function setDefaultCleanupDates() {
+    const now = new Date();
+    const from = document.getElementById('cleanupFrom');
+    const to = document.getElementById('cleanupTo');
+    if (from && !from.value) from.value = cleanupDateValue(new Date(now.getFullYear(), now.getMonth(), 1));
+    if (to && !to.value) to.value = cleanupDateValue(now);
+  }
+
+  function readCleanupRange() {
+    const from = String((document.getElementById('cleanupFrom') || {}).value || '');
+    const to = String((document.getElementById('cleanupTo') || {}).value || '');
+    if (!from || !to) {
+      JN.toast('Choose a start and end date.', 'warning');
+      return null;
+    }
+    if (to < from) {
+      JN.toast('The end date must be on or after the start date.', 'warning');
+      return null;
+    }
+    return { from, to };
+  }
+
+  function renderCleanupPreview() {
+    const target = document.getElementById('cleanupPreview');
+    if (!target || !state.cleanupPreview) return;
+
+    const preview = state.cleanupPreview;
+    const main = isMainAdmin();
+    const cards = [
+      { key: 'products', label: 'Products', note: 'listings created in range' },
+      { key: 'users', label: 'Users', note: 'customer and vendor profiles' },
+      { key: 'orders', label: 'Orders', note: main ? 'order rows in range' : 'main administrator only' },
+      { key: 'payments', label: 'Payments', note: main ? 'ledger records in range' : 'main administrator only' }
+    ];
+
+    target.innerHTML = `<div class="cleanup-cards">${cards.map(card => `<div class="cleanup-card">
+      <span>${JN.esc(card.label)}</span>
+      <strong>${Number(preview[card.key]) || 0}</strong>
+      <small>${JN.esc(card.note)}</small>
+    </div>`).join('')}</div>
+    <p class="field-hint">Range: ${JN.esc(JN.formatDate(preview.from))} to ${JN.esc(JN.formatDate(preview.to))}.${main ? '' : ' Orders and payments stay read-only for your account.'}</p>`;
+  }
+
+  async function previewCleanup() {
+    const range = readCleanupRange();
+    if (!range) return;
+
+    JN.showLoading('Counting records…');
+    try {
+      const { data, error } = await JN.client.rpc('admin_cleanup_counts', {
+        p_from: range.from,
+        p_to: range.to
+      });
+      if (error) throw error;
+      state.cleanupPreview = data || null;
+      renderCleanupPreview();
+      JN.toast('Preview updated. Review the counts before deleting.', 'success');
+    } catch (error) {
+      console.error('Cleanup preview failed:', error);
+      state.cleanupPreview = null;
+      const target = document.getElementById('cleanupPreview');
+      if (target) target.innerHTML = '<p class="field-hint">The cleanup preview is unavailable. Apply the latest migration in Supabase, then try again.</p>';
+      JN.toast('Could not count the records: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  const CLEANUP_ACTIONS = {
+    products: { rpc: 'admin_delete_products_by_date', label: 'products', mainOnly: false },
+    users: { rpc: 'admin_delete_users_by_date', label: 'users', mainOnly: false },
+    orders: { rpc: 'admin_delete_orders_by_date', label: 'orders', mainOnly: true },
+    payments: { rpc: 'admin_delete_payments_by_date', label: 'payment records', mainOnly: true }
+  };
+
+  async function runCleanup(kind) {
+    const action = CLEANUP_ACTIONS[kind];
+    if (!action) return;
+    if (action.mainOnly && !requireMainAdmin('Only a main administrator can delete orders or payments.')) return;
+
+    const range = readCleanupRange();
+    if (!range) return;
+
+    const preview = state.cleanupPreview || {};
+    const count = preview[kind];
+    const countText = count == null ? 'all' : String(count);
+    const extra = kind === 'users'
+      ? '\n\nTheir product listings and sign-in accounts are also removed. Orders are kept.'
+      : kind === 'orders'
+        ? '\n\nPayment records are kept in the ledger.'
+        : '';
+
+    if (!window.confirm(`Delete ${countText} ${action.label} dated ${range.from} to ${range.to}? This cannot be undone.${extra}`)) {
+      return;
+    }
+
+    JN.showLoading(`Deleting ${action.label}…`);
+    try {
+      const { data, error } = await JN.client.rpc(action.rpc, {
+        p_from: range.from,
+        p_to: range.to
+      });
+      if (error) throw error;
+      const deleted = data && Number.isFinite(Number(data.deleted)) ? Number(data.deleted) : 0;
+      let message = `${deleted} ${action.label} deleted.`;
+      if (kind === 'users' && data) {
+        message = `${deleted} users deleted (${Number(data.customers) || 0} customers, ${Number(data.vendors) || 0} vendors).`;
+        if (Number(data.products)) message += ` ${Number(data.products)} product listings removed.`;
+      }
+      JN.toast(message, 'success', 7000);
+      state.cleanupPreview = null;
+      const target = document.getElementById('cleanupPreview');
+      if (target) target.innerHTML = '<p class="field-hint">Records deleted. Choose a new range and preview again.</p>';
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Cleanup failed:', error);
+      JN.toast('Could not delete the records: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  function userDocuments(kind, record) {
+    if (kind === 'vendor') {
+      return [
+        { label: 'National ID (NIDA)', path: record.national_id_image },
+        { label: 'Business licence', path: record.business_license_image },
+        { label: 'BRELA certificate', path: record.brela_image },
+        { label: 'TIN certificate', path: record.tin_image }
+      ];
+    }
+    return [
+      { label: 'National ID (NIDA)', path: record.national_id_image },
+      { label: 'TIN certificate', path: record.tin_image }
+    ];
+  }
+
+  function showUserDetail(kind, id) {
+    const collection = kind === 'vendor' ? state.vendors : state.customers;
+    const record = collection.find(item => String(item.id) === String(id));
+    if (!record) {
+      JN.toast('This account is no longer available. Refresh the console.', 'warning');
+      return;
+    }
+
+    const title = document.getElementById('userDetailTitle');
+    const body = document.getElementById('userDetailBody');
+    if (!body) return;
+
+    const isVendor = kind === 'vendor';
+    const name = isVendor ? (record.store_name || record.name || 'Vendor store') : (record.name || 'Customer');
+    const documents = userDocuments(kind, record);
+    const status = record.suspended
+      ? JN.statusPill('suspended', 'Suspended')
+      : JN.statusPill(isVendor ? (record.verified ? 'verified' : 'pending') : 'active', isVendor ? (record.verified ? 'Verified' : 'Pending') : 'Active');
+
+    if (title) title.textContent = name;
+
+    const identity = isVendor
+      ? `<span>BRELA: ${JN.esc(record.brela || '—')}</span>
+         <span>Business licence: ${JN.esc(record.licence || '—')}</span>
+         <span>National ID: ${JN.esc(record.national_id || '—')}</span>
+         <span>TIN: ${JN.esc(record.tin || '—')}</span>`
+      : `<span>National ID: ${JN.esc(record.national_id || '—')}</span>
+         <span>TIN: ${JN.esc(record.tin || '—')}</span>
+         <span>Refund account: ${JN.esc(record.payment_account || '—')}</span>`;
+
+    const payout = isVendor
+      ? `<span>Method: ${JN.esc(JN.paymentLabel(record.payout_method) || '—')}</span>
+         <span>Account name: ${JN.esc(record.payout_account_name || '—')}</span>
+         <span>Account number: ${JN.esc(record.payout_account_number || '—')}</span>
+         <span>Bank: ${JN.esc(record.payout_bank || '—')}</span>
+         <span>Bank account on file: ${JN.esc(record.bank_account || '—')}</span>`
+      : `<span>Contact phone: ${JN.esc(record.phone || '—')}</span>`;
+
+    body.innerHTML = `
+      <div class="detail-head">
+        <div>
+          <h3>${JN.esc(name)}</h3>
+          <p>${JN.esc(record.email || '')} · joined ${JN.esc(JN.formatDate(record.joined_at))}</p>
+        </div>
+        <div class="detail-badges">${status}</div>
+      </div>
+      <div class="detail-grid">
+        <div class="detail-block">
+          <h4>${isVendor ? 'Store' : 'Account'}</h4>
+          <strong>${JN.esc(isVendor ? (record.store_name || name) : name)}</strong>
+          <span>${JN.esc(record.email || '—')}</span>
+          <span>${JN.esc(record.phone || 'No phone')}</span>
+          ${isVendor ? `<span>${JN.esc(record.region || 'Region not set')} · ${JN.esc(JN.vendorTypeLabel(record.vendor_type))}</span>` : ''}
+        </div>
+        <div class="detail-block">
+          <h4>Identity</h4>
+          ${identity}
+        </div>
+        <div class="detail-block">
+          <h4>${isVendor ? 'Payout details' : 'Refund details'}</h4>
+          ${payout}
+        </div>
+      </div>
+      <h4 class="detail-section-title">Documents</h4>
+      <ul class="doc-list">
+        ${documents.map((doc, index) => `<li class="doc-row" data-doc-index="${index}">
+          <span>${JN.esc(doc.label)}</span>
+          <span class="doc-state${doc.path ? '' : ' is-muted'}">${doc.path ? 'Loading…' : 'Not uploaded'}</span>
+        </li>`).join('')}
+      </ul>
+      <p class="field-hint">Documents are private. Signed links expire after 10 minutes; only administrators can open them.</p>
+    `;
+
+    JN.openModal('userDetailModal');
+    hydrateDocumentLinks(body, documents);
+  }
+
+  async function hydrateDocumentLinks(container, documents) {
+    const rows = Array.from(container.querySelectorAll('[data-doc-index]'));
+    await Promise.all(documents.map(async (doc, index) => {
+      const row = rows[index];
+      if (!row) return;
+      const stateElement = row.querySelector('.doc-state');
+      if (!stateElement || !doc.path) return;
+
+      try {
+        let url = doc.path;
+        if (!/^https?:\/\//i.test(url)) {
+          const { data, error } = await JN.client.storage
+            .from('user-documents')
+            .createSignedUrl(url, 600);
+          if (error || !data || !data.signedUrl) {
+            stateElement.textContent = 'Unavailable';
+            stateElement.classList.add('is-muted');
+            return;
+          }
+          url = data.signedUrl;
+        }
+        const safe = JN.safeUrl(url);
+        if (!safe) {
+          stateElement.textContent = 'Unavailable';
+          stateElement.classList.add('is-muted');
+          return;
+        }
+        stateElement.innerHTML = `<a class="btn btn-outline btn-sm" href="${JN.esc(safe)}" target="_blank" rel="noopener noreferrer">Open<span class="sr-only"> ${JN.esc(doc.label)}</span></a>`;
+      } catch (error) {
+        console.warn('Document link failed:', error);
+        stateElement.textContent = 'Unavailable';
+        stateElement.classList.add('is-muted');
+      }
+    }));
+  }
+
+  async function createSubAdmin(event) {
+    event.preventDefault();
+    if (!requireMainAdmin('Only the main administrator can add sub-administrators.')) return;
+
+    const form = event.target;
+    const name = String((form.elements.namedItem('name') || {}).value || '').trim();
+    const email = String((form.elements.namedItem('email') || {}).value || '').trim().toLowerCase();
+    const password = String((form.elements.namedItem('password') || {}).value || '');
+
+    if (!name || !email || password.length < 8) {
+      JN.toast('Enter a name, email, and a temporary password of at least 8 characters.', 'warning');
+      return;
+    }
+    if (!window.supabase || !JN.SUPABASE_URL || !JN.SUPABASE_ANON_KEY) {
+      JN.toast('The authentication client is unavailable. Refresh the console and try again.', 'danger');
+      return;
+    }
+
+    const submit = form.querySelector('button[type="submit"]');
+    if (submit) submit.disabled = true;
+    JN.showLoading('Creating sub-administrator…');
+
+    try {
+      // A dedicated client keeps the main administrator's session intact.
+      const signupClient = window.supabase.createClient(JN.SUPABASE_URL, JN.SUPABASE_ANON_KEY, {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+          detectSessionInUrl: false,
+          storageKey: 'jenganasi-admin-signup'
+        }
+      });
+
+      const { data, error } = await signupClient.auth.signUp({
+        email,
+        password,
+        options: {
+          data: { name, role: 'admin', adminRole: 'sub_admin' }
+        }
+      });
+      if (error) throw error;
+
+      const user = data && data.user;
+      if (!user || !user.id) throw new Error('The sign-up did not return an account.');
+      if (Array.isArray(user.identities) && user.identities.length === 0) {
+        throw new Error('An account with this email already exists. Ask the teammate to sign in, or use a different email.');
+      }
+
+      const { error: insertError } = await JN.client.from('admins').insert({
+        id: user.id,
+        email,
+        name,
+        role: 'sub_admin',
+        created_by: currentProfile().id || null
+      });
+      if (insertError) throw insertError;
+
+      form.reset();
+      JN.toast(
+        data.session
+          ? `${name} can now sign in as a sub-administrator.`
+          : `${name} was added. They must confirm their email before signing in.`,
+        'success',
+        7000
+      );
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Sub-administrator creation failed:', error);
+      JN.toast('Could not create the sub-administrator: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      if (submit) submit.disabled = false;
+      JN.hideLoading();
+    }
+  }
+
+  async function removeAdmin(id) {
+    if (!requireMainAdmin('Only the main administrator can remove administrators.')) return;
+    const admin = state.admins.find(item => String(item.id) === String(id));
+    if (!admin) {
+      JN.toast('This administrator is no longer available. Refresh the console.', 'warning');
+      return;
+    }
+    if (admin.id === currentProfile().id) {
+      JN.toast('You cannot remove your own administrator access.', 'warning');
+      return;
+    }
+    if (admin.role !== 'sub_admin') {
+      JN.toast('Main administrator accounts cannot be removed here.', 'warning');
+      return;
+    }
+    if (!window.confirm(`Remove ${admin.name || admin.email} from the admin team? Their marketplace sign-in remains, but the admin console will stop working for them.`)) {
+      return;
+    }
+
+    JN.showLoading('Removing administrator…');
+    try {
+      const { data, error } = await JN.client.from('admins')
+        .delete()
+        .eq('id', admin.id)
+        .eq('role', 'sub_admin')
+        .select('id')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('The administrator could not be removed. Apply the latest migration in Supabase.');
+      JN.toast(`${admin.name || admin.email} no longer has admin access.`, 'success');
+      await loadData({ silent: true });
+    } catch (error) {
+      console.error('Administrator removal failed:', error);
+      JN.toast('Could not remove the administrator: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
   function renderLoadError(message) {
     const stats = document.getElementById('adminStats');
     if (stats) {
       stats.innerHTML = JN.emptyState('alert', 'Console data unavailable', message || 'Refresh the page to try again.');
     }
-    ['verificationQueue', 'statusBreakdown', 'recentOrders', 'topVendors', 'categoryMix', 'vendorsTable', 'customersTable', 'productsTable', 'ordersTable']
+    ['verificationQueue', 'statusBreakdown', 'recentOrders', 'topVendors', 'categoryMix', 'vendorsTable', 'customersTable', 'productsTable', 'ordersTable', 'paymentRecordsTable', 'adminsTable']
       .forEach(id => {
         const element = document.getElementById(id);
         if (element) element.innerHTML = JN.emptyState('alert', 'Could not load this section', 'Use refresh to try again.');
