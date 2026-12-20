@@ -14,7 +14,12 @@
     paymentAccounts: [],
     paymentRecords: [],
     admins: [],
+    settings: null,
+    settingsDirty: new Set(),
+    settingsSaving: false,
     cleanupPreview: null,
+    cleanupKind: 'customer',
+    cleanupSelection: new Set(),
     bound: false,
     loaded: false
   };
@@ -26,14 +31,20 @@
   const ADMIN_API_ENABLED = false;
   let adminEndpointAvailable = null;
 
-  JN.boot({ role: 'admin', onReady: init });
+  JN.boot({ role: 'admin', onReady: init, onSync: syncFromSite });
 
   async function init() {
     fillCategoryFilter();
+    fillSettingsLocations();
     bindEvents();
     applyRoleUi();
     setDefaultCleanupDates();
-    await loadData();
+    await Promise.all([loadData(), loadSettings()]);
+  }
+
+  async function syncFromSite() {
+    applyRoleUi();
+    await Promise.all([loadData({ silent: true }), loadSettings({ silent: true })]);
   }
 
   function $(selector) {
@@ -72,6 +83,15 @@
     document.body.classList.toggle('is-sub-admin', !main);
     const badge = document.getElementById('adminRoleBadge');
     if (badge) badge.textContent = main ? 'Main administrator' : 'Sub-administrator';
+    if (!main) {
+      const activePanel = document.querySelector('[data-view-panel].active');
+      if (activePanel && activePanel.dataset.viewPanel === 'settings') {
+        if (typeof JN.showView === 'function') JN.showView('overview');
+        if (location.hash === '#settings' && window.history && typeof window.history.replaceState === 'function') {
+          try { window.history.replaceState(null, '', '#overview'); } catch (error) { /* ignore */ }
+        }
+      }
+    }
   }
 
   function fillCategoryFilter() {
@@ -93,6 +113,7 @@
 
       if (action === 'refresh-admin') {
         loadData();
+        loadSettings({ silent: true });
       } else if (action === 'verify-vendor') {
         setVendorVerified(element.dataset.id, element.dataset.verified !== 'true');
       } else if (action === 'toggle-vendor-suspend') {
@@ -134,6 +155,10 @@
         runCleanup('payments');
       } else if (action === 'remove-admin') {
         removeAdmin(element.dataset.id);
+      } else if (action === 'delete-record') {
+        deleteRecord(element.dataset.kind, element.dataset.id);
+      } else if (action === 'delete-selected') {
+        deleteSelectedCleanup();
       }
     });
 
@@ -155,6 +180,53 @@
     if (orderSearch) orderSearch.addEventListener('input', JN.debounce(renderOrders));
     if (orderStatus) orderStatus.addEventListener('change', renderOrders);
 
+    const cleanupKind = document.getElementById('cleanupKind');
+    const cleanupSearch = document.getElementById('cleanupSearch');
+    const cleanupSelectAll = document.getElementById('cleanupSelectAll');
+    const cleanupList = document.getElementById('cleanupSelectList');
+    if (cleanupKind) {
+      cleanupKind.addEventListener('change', () => {
+        state.cleanupKind = cleanupKind.value || 'customer';
+        state.cleanupSelection = new Set();
+        renderCleanupSelector();
+      });
+    }
+    if (cleanupSearch) cleanupSearch.addEventListener('input', JN.debounce(renderCleanupSelector));
+    if (cleanupSelectAll) {
+      cleanupSelectAll.addEventListener('change', () => {
+        const visible = visibleCleanupItems();
+        if (cleanupSelectAll.checked) visible.forEach(item => state.cleanupSelection.add(String(item.id)));
+        else visible.forEach(item => state.cleanupSelection.delete(String(item.id)));
+        renderCleanupSelector();
+      });
+    }
+    if (cleanupList) {
+      cleanupList.addEventListener('change', event => {
+        const checkbox = event.target.closest('[data-cleanup-id]');
+        if (!checkbox) return;
+        const id = String(checkbox.dataset.cleanupId || '');
+        if (!id) return;
+        if (checkbox.checked) state.cleanupSelection.add(id);
+        else state.cleanupSelection.delete(id);
+        syncCleanupSelectionUi();
+      });
+    }
+
+    const settingsForm = document.getElementById('settingsForm');
+    if (settingsForm) {
+      settingsForm.addEventListener('submit', saveSettings);
+      settingsForm.addEventListener('input', markSettingsDirty);
+      settingsForm.addEventListener('change', markSettingsDirty);
+      const resetButton = document.getElementById('settingsResetBtn');
+      if (resetButton) {
+        resetButton.addEventListener('click', () => {
+          state.settingsDirty.clear();
+          applySettingsToForm(state.settings || JN.DEFAULT_SETTINGS);
+          JN.toast('Unsaved settings changes discarded.', 'info');
+        });
+      }
+    }
+
     document.addEventListener('submit', event => {
       if (event.target.closest('#subAdminForm')) {
         createSubAdmin(event);
@@ -173,7 +245,7 @@
     try {
       const results = await JN.withTimeout(Promise.all([
         JN.client.from('customers')
-          .select('id,name,email,phone,verified,suspended,joined_at,national_id,tin,payment_account,national_id_image,tin_image')
+          .select('id,name,email,phone,verified,suspended,joined_at,national_id,tin,payment_account,national_id_image,tin_image,delivery_region')
           .order('joined_at', { ascending: false })
           .limit(300),
         JN.client.from('vendors')
@@ -263,6 +335,7 @@
     renderAdmins();
     renderPaymentRecords();
     renderCleanupPreview();
+    renderCleanupSelector();
     updateNavCounts();
   }
 
@@ -438,7 +511,12 @@
         <td class="table-money">${JN.formatPrice(order.total)}</td>
         <td>${JN.statusPill(order.status)}</td>
         <td>${JN.esc(JN.formatDate(order.date))}</td>
-        <td class="is-right"><button type="button" class="btn btn-outline btn-sm" data-action="view-order" data-id="${JN.esc(order.id)}">View</button></td>
+        <td class="is-right">
+          <div class="table-actions">
+            <button type="button" class="btn btn-outline btn-sm" data-action="view-order" data-id="${JN.esc(order.id)}">View</button>
+            ${isMainAdmin() ? `<button type="button" class="btn btn-ghost btn-sm table-delete-btn" data-action="delete-record" data-kind="order" data-id="${JN.esc(order.id)}">Delete</button>` : ''}
+          </div>
+        </td>
       </tr>`).join('')}</tbody>
     </table>`;
   }
@@ -601,6 +679,7 @@
               <button type="button" class="btn btn-ghost btn-sm" data-action="filter-vendor-products" data-email="${JN.esc(vendor.email || '')}">Products</button>
               ${suspendAction}
               ${mainAction}
+              <button type="button" class="btn btn-ghost btn-sm table-delete-btn" data-action="delete-record" data-kind="vendor" data-id="${JN.esc(vendor.id)}">Delete</button>
             </div>
           </td>
         </tr>`;
@@ -663,6 +742,7 @@
           <div class="table-actions">
             <button type="button" class="btn btn-ghost btn-sm" data-action="view-user" data-kind="customer" data-id="${JN.esc(customer.id)}">Details</button>
             <button type="button" class="btn ${customer.suspended ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="toggle-customer-suspend" data-id="${JN.esc(customer.id)}" data-suspended="${customer.suspended ? 'true' : 'false'}">${customer.suspended ? 'Reactivate' : 'Suspend'}</button>
+            <button type="button" class="btn btn-ghost btn-sm table-delete-btn" data-action="delete-record" data-kind="customer" data-id="${JN.esc(customer.id)}">Delete</button>
           </div>
         </td>
       </tr>`).join('')}</tbody>
@@ -734,7 +814,10 @@
           <td>${status}</td>
           <td>${JN.esc(JN.formatDate(product.created_at))}</td>
           <td class="is-right">
-            <button type="button" class="btn ${product.deleted ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="toggle-product-archive" data-id="${JN.esc(product.id)}" data-archived="${product.deleted ? 'true' : 'false'}">${product.deleted ? 'Restore' : 'Archive'}</button>
+            <div class="table-actions">
+              <button type="button" class="btn ${product.deleted ? 'btn-primary' : 'btn-ghost'} btn-sm" data-action="toggle-product-archive" data-id="${JN.esc(product.id)}" data-archived="${product.deleted ? 'true' : 'false'}">${product.deleted ? 'Restore' : 'Archive'}</button>
+              <button type="button" class="btn btn-ghost btn-sm table-delete-btn" data-action="delete-record" data-kind="product" data-id="${JN.esc(product.id)}">Delete</button>
+            </div>
           </td>
         </tr>`;
       }).join('')}</tbody>
@@ -1696,6 +1779,7 @@
         <th scope="col">Reference</th>
         <th scope="col">Status</th>
         <th scope="col" class="is-right">Amount</th>
+        <th scope="col" class="is-right">Action</th>
       </tr></thead>
       <tbody>${records.map(record => `<tr>
         <td>${JN.esc(JN.formatDateTime(record.paid_at || record.recorded_at))}</td>
@@ -1708,8 +1792,479 @@
         <td><span class="mono">${JN.esc(record.reference || '—')}</span></td>
         <td>${JN.paymentStatusPill(lower(record.status || 'pending'))}</td>
         <td class="is-right table-money">${JN.formatPrice(record.amount)}</td>
+        <td class="is-right">
+          ${isMainAdmin() ? `<button type="button" class="btn btn-ghost btn-sm table-delete-btn" data-action="delete-record" data-kind="payment" data-id="${JN.esc(record.id)}">Delete</button>` : '<span class="table-sub">Main admin only</span>'}
+        </td>
       </tr>`).join('')}</tbody>
     </table>`;
+  }
+
+  /* ---------- Site settings ---------- */
+
+  const SETTINGS_FIELDS = [
+    ['site_name', 'settingsSiteName'],
+    ['tagline', 'settingsTagline'],
+    ['support_email', 'settingsSupportEmail'],
+    ['support_phone', 'settingsSupportPhone'],
+    ['default_location', 'settingsDefaultLocation'],
+    ['announcement_active', 'settingsAnnouncementActive'],
+    ['announcement_text', 'settingsAnnouncementText'],
+    ['customer_registration_enabled', 'settingsCustomerRegistration'],
+    ['vendor_registration_enabled', 'settingsVendorRegistration']
+  ];
+
+  function fillSettingsLocations() {
+    const select = document.getElementById('settingsDefaultLocation');
+    if (!select || select.options.length) return;
+    select.innerHTML = JN.regions
+      .map(region => `<option value="${JN.esc(region)}">${JN.esc(region)}</option>`)
+      .join('');
+  }
+
+  async function loadSettings(options) {
+    const silent = Boolean(options && options.silent);
+    const settings = await JN.fetchSiteSettings();
+    state.settings = settings;
+    applySettingsToForm(settings);
+    renderSettingsMeta();
+    if (!silent) {
+      /* Nothing else needed; the form is already hydrated. */
+    }
+  }
+
+  function renderSettingsMeta() {
+    const label = document.getElementById('settingsUpdatedLabel');
+    if (!label) return;
+    const updatedAt = state.settings && state.settings.updated_at;
+    label.textContent = updatedAt ? `Updated ${JN.formatDateTime(updatedAt)}` : 'Live settings';
+    if (updatedAt) label.title = `Last saved ${JN.formatDateTime(updatedAt)}`;
+    else label.removeAttribute('title');
+  }
+
+  function applySettingsToForm(settings) {
+    const normalized = JN.normalizeSiteSettings(settings);
+    const record = Object.assign({}, JN.DEFAULT_SETTINGS, normalized);
+    SETTINGS_FIELDS.forEach(([name, id]) => {
+      if (state.settingsDirty.has(name)) return;
+      const field = document.getElementById(id);
+      if (!field) return;
+      if (field.type === 'checkbox') {
+        field.checked = Boolean(record[name]);
+        return;
+      }
+      const value = record[name] == null ? '' : String(record[name]);
+      if (name === 'default_location' && field.tagName === 'SELECT'
+        && value && !Array.from(field.options).some(option => option.value === value)) {
+        const option = document.createElement('option');
+        option.value = value;
+        option.textContent = value;
+        field.appendChild(option);
+      }
+      field.value = value;
+    });
+    const hint = document.getElementById('settingsDirtyHint');
+    if (hint) hint.hidden = state.settingsDirty.size === 0;
+  }
+
+  function markSettingsDirty(event) {
+    const target = event.target;
+    const field = target && target.closest ? target.closest('#settingsForm [name]') : null;
+    if (!field) return;
+    const name = field.getAttribute('name');
+    if (!name) return;
+    state.settingsDirty.add(name);
+    const hint = document.getElementById('settingsDirtyHint');
+    if (hint) hint.hidden = false;
+  }
+
+  async function saveSettings(event) {
+    event.preventDefault();
+    if (state.settingsSaving) return;
+    if (!requireMainAdmin('Only a main administrator can change site settings.')) return;
+
+    const fieldFor = name => {
+      const entry = SETTINGS_FIELDS.find(([key]) => key === name);
+      return entry ? document.getElementById(entry[1]) : null;
+    };
+    const valueFor = name => {
+      const field = fieldFor(name);
+      if (!field) return '';
+      return field.type === 'checkbox' ? Boolean(field.checked) : String(field.value || '').trim();
+    };
+
+    const payload = {
+      site_name: valueFor('site_name'),
+      tagline: valueFor('tagline'),
+      support_email: valueFor('support_email').toLowerCase(),
+      support_phone: valueFor('support_phone'),
+      default_location: valueFor('default_location'),
+      announcement_active: valueFor('announcement_active'),
+      announcement_text: valueFor('announcement_text'),
+      customer_registration_enabled: valueFor('customer_registration_enabled'),
+      vendor_registration_enabled: valueFor('vendor_registration_enabled')
+    };
+
+    const fail = (message, id) => {
+      JN.toast(message, 'warning');
+      const field = document.getElementById(id);
+      if (field) field.focus();
+      return;
+    };
+    if (!payload.site_name) return fail('Enter a site name.', 'settingsSiteName');
+    if (payload.site_name.length > 60) return fail('Keep the site name under 60 characters.', 'settingsSiteName');
+    if (payload.tagline.length > 160) return fail('Keep the tagline under 160 characters.', 'settingsTagline');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(payload.support_email)) {
+      return fail('Enter a valid support email address.', 'settingsSupportEmail');
+    }
+    if (!JN.regions.includes(payload.default_location)) {
+      return fail('Choose a default delivery location from the list.', 'settingsDefaultLocation');
+    }
+    if (payload.announcement_active && !payload.announcement_text) {
+      return fail('Add announcement text or turn off the announcement banner.', 'settingsAnnouncementText');
+    }
+    if (payload.announcement_text.length > 300) {
+      return fail('Keep the announcement under 300 characters.', 'settingsAnnouncementText');
+    }
+
+    payload.updated_by = currentProfile().id || null;
+    payload.updated_at = new Date().toISOString();
+
+    state.settingsSaving = true;
+    const button = document.getElementById('settingsSaveBtn');
+    if (button) button.disabled = true;
+    JN.showLoading('Saving site settings…');
+    try {
+      const { data, error } = await JN.client.from('site_settings')
+        .update(payload)
+        .eq('id', 1)
+        .select('*')
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) throw new Error('Site settings could not be updated. Apply the latest database migration first.');
+      state.settings = JN.normalizeSiteSettings(data);
+      state.settingsDirty.clear();
+      applySettingsToForm(state.settings);
+      renderSettingsMeta();
+      JN.toast('Site settings saved. The live site is updating for every visitor now.', 'success');
+      await loadSettings({ silent: true });
+    } catch (error) {
+      console.error('Saving site settings failed:', error);
+      JN.toast('Could not save site settings: ' + (error.message || 'Unknown error'), 'danger');
+    } finally {
+      state.settingsSaving = false;
+      if (button) button.disabled = false;
+      JN.hideLoading();
+    }
+  }
+
+  /* ---------- Multi-select cleanup ---------- */
+
+  function cleanupItemsFor(kind) {
+    if (kind === 'customer') {
+      return state.customers.map(customer => ({
+        id: customer.id,
+        label: customer.name || 'Customer',
+        meta: [customer.email, customer.phone, customer.suspended ? 'Suspended' : 'Active'].filter(Boolean).join(' · ')
+      }));
+    }
+    if (kind === 'vendor') {
+      return state.vendors.map(vendor => ({
+        id: vendor.id,
+        label: vendor.store_name || vendor.name || 'Vendor store',
+        meta: [
+          vendor.email,
+          vendor.region,
+          vendor.verified ? 'Verified' : 'Pending verification',
+          vendor.suspended ? 'Suspended' : ''
+        ].filter(Boolean).join(' · ')
+      }));
+    }
+    if (kind === 'product') {
+      return state.products.map(product => ({
+        id: product.id,
+        label: product.name || 'Untitled product',
+        meta: [
+          vendorNameFor(product.vendor_email),
+          JN.categoryLabel(product.category),
+          JN.formatPrice(product.price),
+          product.deleted ? 'Archived' : (product.status || 'active')
+        ].filter(Boolean).join(' · ')
+      }));
+    }
+    if (kind === 'order') {
+      return state.orders.map(order => ({
+        id: order.id,
+        label: '#' + (order.group_id || String(order.id || '').slice(0, 8)),
+        meta: [
+          JN.orderCustomerName(order.customer) || order.customer_email || 'Customer',
+          vendorNameFor(order.vendor_email),
+          JN.formatPrice(order.total),
+          order.status
+        ].filter(Boolean).join(' · ')
+      }));
+    }
+    if (kind === 'payment') {
+      return state.paymentRecords.map(record => ({
+        id: record.id,
+        label: '#' + (record.group_id || String(record.order_id || record.id || '').slice(0, 8)),
+        meta: [
+          JN.paymentLabel(record.method),
+          record.reference || 'No reference',
+          JN.formatPrice(record.amount),
+          record.status || 'pending'
+        ].filter(Boolean).join(' · ')
+      }));
+    }
+    return [];
+  }
+
+  function cleanupItemById(kind, id) {
+    return cleanupItemsFor(kind).find(item => String(item.id) === String(id)) || null;
+  }
+
+  function visibleCleanupItems() {
+    const items = cleanupItemsFor(state.cleanupKind);
+    const input = document.getElementById('cleanupSearch');
+    const term = lower(input && input.value);
+    if (!term) return items;
+    return items.filter(item => [item.id, item.label, item.meta].map(lower).join(' ').includes(term));
+  }
+
+  function renderCleanupSelector() {
+    const list = document.getElementById('cleanupSelectList');
+    if (!list) return;
+
+    const kindSelect = document.getElementById('cleanupKind');
+    const kind = state.cleanupKind || (kindSelect && kindSelect.value) || 'customer';
+    state.cleanupKind = kind;
+    if (kindSelect && kindSelect.value !== kind) kindSelect.value = kind;
+
+    const allItems = cleanupItemsFor(kind);
+    const validIds = new Set(allItems.map(item => String(item.id)));
+    Array.from(state.cleanupSelection).forEach(id => {
+      if (!validIds.has(id)) state.cleanupSelection.delete(id);
+    });
+
+    const restricted = ['order', 'payment'].includes(kind) && !isMainAdmin();
+    const notice = document.getElementById('cleanupMainOnlyNotice');
+    if (notice) notice.hidden = !restricted;
+    const search = document.getElementById('cleanupSearch');
+    if (search) search.disabled = restricted;
+    const deleteButton = document.getElementById('cleanupDeleteSelectedBtn');
+    if (deleteButton) deleteButton.disabled = restricted;
+
+    if (restricted) {
+      state.cleanupSelection = new Set();
+      list.innerHTML = JN.emptyState('alert', 'Main administrator only', 'Orders and payment records can only be deleted by a main administrator.');
+      syncCleanupSelectionUi();
+      return;
+    }
+
+    if (!allItems.length) {
+      const copy = {
+        customer: ['users', 'No customers to delete', 'Customer accounts appear here after registration.'],
+        vendor: ['vendors', 'No vendors to delete', 'Vendor stores appear here after registration.'],
+        product: ['products', 'No products to delete', 'Product listings appear here after vendors add them.'],
+        order: ['orders', 'No orders to delete', 'Orders appear here after checkout.'],
+        payment: ['money', 'No payment records to delete', 'Payment snapshots appear here after an order is placed.']
+      }[kind] || ['box', 'No records to delete', 'Records will appear here as the marketplace is used.'];
+      list.innerHTML = JN.emptyState(copy[0], copy[1], copy[2]);
+      syncCleanupSelectionUi();
+      return;
+    }
+
+    const items = visibleCleanupItems();
+    if (!items.length) {
+      list.innerHTML = JN.emptyState('search', 'No matching records', 'Try a different search term or record type.');
+      syncCleanupSelectionUi();
+      return;
+    }
+
+    const MAX_ROWS = 150;
+    const shown = items.slice(0, MAX_ROWS);
+    list.innerHTML = shown.map(item => {
+      const id = String(item.id);
+      return `<label class="cleanup-select-row">
+        <input type="checkbox" data-cleanup-id="${JN.esc(id)}"${state.cleanupSelection.has(id) ? ' checked' : ''}>
+        <span class="cleanup-select-copy">
+          <strong>${JN.esc(item.label)}</strong>
+          <span>${JN.esc(item.meta || '')}</span>
+        </span>
+      </label>`;
+    }).join('')
+      + (items.length > MAX_ROWS
+        ? `<p class="field-hint cleanup-limit-note">Showing the first ${MAX_ROWS} of ${items.length} matches. Use search to narrow the list.</p>`
+        : '');
+
+    syncCleanupSelectionUi();
+  }
+
+  function syncCleanupSelectionUi() {
+    const kind = state.cleanupKind;
+    const items = cleanupItemsFor(kind);
+    const byId = new Map(items.map(item => [String(item.id), item]));
+    const selectedItems = Array.from(state.cleanupSelection)
+      .map(id => byId.get(String(id)))
+      .filter(Boolean);
+
+    const countLabel = document.getElementById('cleanupSelectionCount');
+    if (countLabel) countLabel.textContent = `${selectedItems.length} selected`;
+
+    const restricted = ['order', 'payment'].includes(kind) && !isMainAdmin();
+    const deleteButton = document.getElementById('cleanupDeleteSelectedBtn');
+    if (deleteButton) deleteButton.disabled = restricted || selectedItems.length === 0;
+
+    const visible = visibleCleanupItems();
+    const visibleIds = visible.map(item => String(item.id));
+    const selectedVisible = visibleIds.filter(id => state.cleanupSelection.has(id)).length;
+    const selectAll = document.getElementById('cleanupSelectAll');
+    if (selectAll) {
+      selectAll.disabled = restricted || visibleIds.length === 0;
+      selectAll.checked = visibleIds.length > 0 && selectedVisible === visibleIds.length;
+      selectAll.indeterminate = selectedVisible > 0 && selectedVisible < visibleIds.length;
+    }
+
+    const shownCount = document.getElementById('cleanupShownCount');
+    if (shownCount) {
+      shownCount.textContent = `${visible.length} of ${items.length} ${JN.plural(items.length, 'record')} shown`;
+    }
+
+    const preview = document.getElementById('cleanupSelectionPreview');
+    if (!preview) return;
+    if (!selectedItems.length) {
+      preview.innerHTML = '';
+      return;
+    }
+    const names = selectedItems.slice(0, 4).map(item => item.label);
+    const extra = selectedItems.length - names.length;
+    const listText = names.map(name => `<strong>${JN.esc(name)}</strong>`).join(', ') + (extra > 0 ? ` and ${extra} more` : '');
+    const unit = DELETE_KIND_LABELS[kind] || kind;
+    const cascade = kind === 'vendor'
+      ? ' Their product listings are removed too; past orders are kept.'
+      : kind === 'customer'
+        ? ' Their sign-in, wishlist, and private documents are removed; past orders are kept.'
+        : kind === 'order'
+          ? ' Payment ledger records are kept.'
+          : '';
+    preview.innerHTML = `<p class="cleanup-selection-note">Ready to delete ${selectedItems.length} ${JN.esc(unit)}${selectedItems.length === 1 ? '' : 's'}: ${listText}.${JN.esc(cascade)}</p>`;
+  }
+
+  /* ---------- Explicit record deletion ---------- */
+
+  const DELETE_KIND_LABELS = {
+    customer: 'customer',
+    vendor: 'vendor',
+    product: 'product',
+    order: 'order',
+    payment: 'payment record'
+  };
+
+  function deleteConfirmMessage(items) {
+    if (!items.length) return '';
+    if (items.length === 1) {
+      const item = items[0];
+      const record = cleanupItemById(item.kind, item.id);
+      const label = record ? record.label : 'this record';
+      if (item.kind === 'customer') {
+        return `Delete customer “${label}”? Their profile, sign-in, wishlist, and private documents are permanently removed. Their past orders are kept.`;
+      }
+      if (item.kind === 'vendor') {
+        return `Delete vendor “${label}”? Their storefront, every product listing they own, sign-in, and private documents are permanently removed. Their past orders are kept.`;
+      }
+      if (item.kind === 'product') {
+        return `Delete product “${label}”? The listing is permanently removed from the marketplace. This cannot be undone.`;
+      }
+      if (item.kind === 'order') {
+        return `Delete order ${label}? The order is permanently removed. Payment ledger records are kept.`;
+      }
+      if (item.kind === 'payment') {
+        return `Delete payment record ${label}? This removes the ledger snapshot only. The order is kept.`;
+      }
+    }
+    const counts = {};
+    items.forEach(item => {
+      counts[item.kind] = (counts[item.kind] || 0) + 1;
+    });
+    const parts = Object.entries(counts).map(([kind, count]) => {
+      const unit = DELETE_KIND_LABELS[kind] || kind;
+      return `${count} ${unit}${count === 1 ? '' : 's'}`;
+    });
+    return `Delete ${items.length} selected records (${parts.join(', ')})? This cannot be undone. Linked sign-ins, private documents, and a deleted vendor's product listings are removed too. Past orders are kept.`;
+  }
+
+  function deletionSummary(result) {
+    const data = result && typeof result === 'object' ? result : {};
+    const parts = [];
+    if (Number(data.customers)) parts.push(`${Number(data.customers)} ${JN.plural(Number(data.customers), 'customer')}`);
+    if (Number(data.vendors)) parts.push(`${Number(data.vendors)} ${JN.plural(Number(data.vendors), 'vendor')}`);
+    if (Number(data.products)) parts.push(`${Number(data.products)} ${JN.plural(Number(data.products), 'product')}`);
+    if (Number(data.orders)) parts.push(`${Number(data.orders)} ${JN.plural(Number(data.orders), 'order')}`);
+    if (Number(data.payments)) parts.push(`${Number(data.payments)} payment ${JN.plural(Number(data.payments), 'record')}`);
+    const deleted = Number(data.deleted) || 0;
+    const skipped = Number(data.skipped) || 0;
+    let text = parts.length ? `Deleted ${parts.join(', ')}.` : 'Nothing was deleted.';
+    if (deleted === 0 && skipped > 0) {
+      text = `${skipped} ${JN.plural(skipped, 'item was', 'items were')} skipped. Nothing was deleted.`;
+    } else if (skipped > 0) {
+      text += ` ${skipped} ${JN.plural(skipped, 'item was', 'items were')} skipped.`;
+    }
+    return text;
+  }
+
+  async function deleteRecords(items, options) {
+    const settings = options || {};
+    const list = (items || [])
+      .filter(item => item && item.kind && item.id)
+      .map(item => ({ kind: String(item.kind).toLowerCase(), id: String(item.id) }));
+    if (!list.length) {
+      JN.toast('Select at least one record to delete.', 'warning');
+      return false;
+    }
+    if (list.some(item => ['order', 'payment'].includes(item.kind))) {
+      if (!requireMainAdmin('Only a main administrator can delete orders or payments.')) return false;
+    }
+    if (!window.confirm(settings.confirm || deleteConfirmMessage(list))) return false;
+
+    JN.showLoading(`Deleting ${list.length} ${JN.plural(list.length, 'record')}…`);
+    try {
+      const { data, error } = await JN.client.rpc('admin_delete_selected', { p_items: list });
+      if (error) throw error;
+      const result = data && typeof data === 'object' ? data : {};
+      const deleted = Number(result.deleted) || 0;
+      if (settings.clearSelection) {
+        list.forEach(item => state.cleanupSelection.delete(item.id));
+      }
+      await loadData({ silent: true });
+      JN.toast(deletionSummary(result), deleted > 0 ? 'success' : 'warning', 7000);
+      return deleted > 0;
+    } catch (error) {
+      console.error('Selected delete failed:', error);
+      JN.toast('Could not delete the records: ' + (error.message || 'Unknown error'), 'danger');
+      return false;
+    } finally {
+      JN.hideLoading();
+    }
+  }
+
+  function deleteRecord(kind, id) {
+    if (!kind || !id) return;
+    const normalizedKind = String(kind).toLowerCase();
+    const record = cleanupItemById(normalizedKind, id);
+    if (!record) {
+      JN.toast('This record is no longer available. Refresh the console.', 'warning');
+      return;
+    }
+    deleteRecords([{ kind: normalizedKind, id: String(id) }]);
+  }
+
+  function deleteSelectedCleanup() {
+    const kind = state.cleanupKind;
+    const items = Array.from(state.cleanupSelection).map(id => ({ kind, id: String(id) }));
+    if (!items.length) {
+      JN.toast('Select at least one record to delete.', 'warning');
+      return;
+    }
+    deleteRecords(items, { clearSelection: true });
   }
 
   function cleanupDateValue(date) {

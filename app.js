@@ -70,6 +70,42 @@ let paymentMethods = [];
 let paymentMethodsLoaded = false;
 let paymentMethodsPromise = null;
 let lastCheckoutPayment = '';
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SITE_SETTINGS_DEFAULTS = Object.freeze({
+  site_name: 'JengaNasi',
+  tagline: 'Build smarter. Buy better.',
+  support_email: 'info@jenganasi.co.tz',
+  support_phone: '+255 684 595 822',
+  default_location: 'Dar es Salaam',
+  announcement_active: false,
+  announcement_text: '',
+  customer_registration_enabled: true,
+  vendor_registration_enabled: true
+});
+let siteSettings = {...SITE_SETTINGS_DEFAULTS};
+let siteSettingsLoaded = false;
+let storefrontRealtimeChannel = null;
+let wishlistRealtimeChannel = null;
+let wishlistRealtimeCustomerId = '';
+let wishlistRefreshTimer = null;
+let settingsRefreshTimer = null;
+let storefrontRefreshTimer = null;
+let storefrontRefreshPromise = null;
+let storefrontRefreshQueued = false;
+let accountOrders = [];
+let accountVendorNames = {};
+let accountOrdersLoaded = false;
+let accountOrdersLoading = false;
+let accountOrdersPromise = null;
+let accountOrdersError = '';
+let accountActiveTab = 'orders';
+let accountDrawerOpen = false;
+let lastAccountTrigger = null;
+let accountProfileDirty = false;
+let accountProfileSaveBusy = false;
+let accountRecheckTimer = null;
+let accountRecheckInFlight = false;
+let accountRecheckQueued = false;
 
 // ============ UTILITY FUNCTIONS ============
 function formatPrice(amount) {
@@ -219,7 +255,9 @@ function syncBodyScrollLock() {
   const modalOpen = Boolean(document.querySelector('.modal-overlay.active'));
   const wishlist = document.getElementById('wishlistOverlay');
   const wishlistOpen = Boolean(wishlist && !wishlist.hidden);
-  document.body.style.overflow = modalOpen || wishlistOpen ? 'hidden' : '';
+  const account = document.getElementById('accountOverlay');
+  const accountOpen = accountDrawerOpen || Boolean(account && !account.hidden);
+  document.body.style.overflow = modalOpen || wishlistOpen || accountOpen ? 'hidden' : '';
 }
 
 // Modal stacking is tracked explicitly instead of relying on computed
@@ -277,8 +315,40 @@ function closeModal(id) {
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
   const top = topModalId();
-  if (!top) return;
-  closeModal(top);
+  if (top) {
+    closeModal(top);
+    return;
+  }
+  if (isAccountDrawerOpen()) {
+    closeAccountDrawer();
+    return;
+  }
+  const wishlistOverlay = document.getElementById('wishlistOverlay');
+  if (wishlistOverlay && !wishlistOverlay.hidden) closeWishlist();
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || !isAccountDrawerOpen()) return;
+  const overlay = document.getElementById('accountOverlay');
+  if (!overlay) return;
+  const focusable = Array.from(overlay.querySelectorAll(
+    'button:not([disabled]), [href], input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex]:not([tabindex="-1"])'
+  )).filter(el => !el.hidden && el.getClientRects().length > 0);
+  if (!focusable.length) return;
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  if (!overlay.contains(document.activeElement)) {
+    e.preventDefault();
+    first.focus();
+    return;
+  }
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
 });
 
 document.addEventListener('click', (e) => {
@@ -303,6 +373,137 @@ function showLoading(message = 'Loading...') {
 function hideLoading() {
   const overlay = document.getElementById('loadingOverlay');
   if (overlay) overlay.classList.remove('active');
+}
+
+// ============ SITE SETTINGS ============
+const ANNOUNCEMENT_DISMISS_KEY = 'jenganasi_announcement_dismissed';
+
+function toBool(value, fallback = false) {
+  if (value === true || value === false) return value;
+  if (value == null) return fallback;
+  const raw = String(value).trim().toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(raw)) return true;
+  if (['false', '0', 'no', 'off', ''].includes(raw)) return false;
+  return fallback;
+}
+
+function normalizeSiteSettings(row) {
+  const record = row && typeof row === 'object' ? row : {};
+  const text = (value, fallback) => {
+    const next = value == null ? '' : String(value).trim();
+    return next || fallback;
+  };
+  return {
+    site_name: text(record.site_name, SITE_SETTINGS_DEFAULTS.site_name),
+    tagline: record.tagline == null ? SITE_SETTINGS_DEFAULTS.tagline : String(record.tagline),
+    support_email: text(record.support_email, SITE_SETTINGS_DEFAULTS.support_email),
+    support_phone: text(record.support_phone, SITE_SETTINGS_DEFAULTS.support_phone),
+    default_location: text(record.default_location, SITE_SETTINGS_DEFAULTS.default_location),
+    announcement_active: toBool(record.announcement_active, false),
+    announcement_text: record.announcement_text == null ? '' : String(record.announcement_text),
+    customer_registration_enabled: toBool(record.customer_registration_enabled, true),
+    vendor_registration_enabled: toBool(record.vendor_registration_enabled, true)
+  };
+}
+
+function customerRegistrationEnabled() {
+  return toBool(siteSettings.customer_registration_enabled, true);
+}
+
+function vendorRegistrationEnabled() {
+  return toBool(siteSettings.vendor_registration_enabled, true);
+}
+
+async function refreshSiteSettings({silent = true} = {}) {
+  try {
+    const {data, error} = await _supabase
+      .from('site_settings')
+      .select('id,site_name,tagline,support_email,support_phone,default_location,announcement_active,announcement_text,customer_registration_enabled,vendor_registration_enabled')
+      .eq('id', 1)
+      .maybeSingle();
+    if (error) throw error;
+    siteSettings = normalizeSiteSettings(data);
+    siteSettingsLoaded = true;
+  } catch (error) {
+    if (!siteSettingsLoaded) siteSettings = normalizeSiteSettings(null);
+    if (!silent) console.warn('Site settings could not be loaded:', error?.message || error);
+    return siteSettings;
+  }
+  applySiteSettings();
+  return siteSettings;
+}
+
+function applySiteSettings() {
+  const siteName = String(siteSettings.site_name || SITE_SETTINGS_DEFAULTS.site_name).trim() || SITE_SETTINGS_DEFAULTS.site_name;
+  const tagline = String(siteSettings.tagline == null ? '' : siteSettings.tagline).trim() || SITE_SETTINGS_DEFAULTS.tagline;
+  const supportEmail = String(siteSettings.support_email || SITE_SETTINGS_DEFAULTS.support_email).trim() || SITE_SETTINGS_DEFAULTS.support_email;
+  const supportPhone = String(siteSettings.support_phone || SITE_SETTINGS_DEFAULTS.support_phone).trim() || SITE_SETTINGS_DEFAULTS.support_phone;
+  const defaultLocation = String(siteSettings.default_location || SITE_SETTINGS_DEFAULTS.default_location).trim() || SITE_SETTINGS_DEFAULTS.default_location;
+
+  document.querySelectorAll('[data-site-logo]').forEach(el => {
+    const split = Math.min(5, siteName.length);
+    const first = siteName.slice(0, split);
+    const rest = siteName.slice(split);
+    el.innerHTML = rest ? `${esc(first)}<span class="logo-accent">${esc(rest)}</span>` : esc(first);
+  });
+  const title = document.querySelector('title');
+  if (title) title.textContent = `${siteName} Tanzania — Construction Materials Marketplace`;
+  const footerSiteName = document.getElementById('footerSiteName');
+  if (footerSiteName) footerSiteName.textContent = siteName;
+  const footerTagline = document.getElementById('footerTagline');
+  if (footerTagline) footerTagline.textContent = tagline;
+
+  const footerEmail = document.getElementById('footerSupportEmail');
+  const footerEmailUs = document.getElementById('footerEmailUs');
+  const suspendedEmail = document.getElementById('accountSuspendedEmail');
+  [footerEmail, footerEmailUs, suspendedEmail].forEach(el => {
+    if (el) el.href = `mailto:${supportEmail}`;
+  });
+  if (footerEmail) footerEmail.textContent = supportEmail;
+
+  const footerPhone = document.getElementById('footerSupportPhone');
+  if (footerPhone) {
+    footerPhone.textContent = supportPhone;
+    const dial = supportPhone.replace(/[^\d+]/g, '');
+    if (dial) footerPhone.href = `tel:${dial}`;
+  }
+  const footerLocation = document.getElementById('footerSupportLocation');
+  if (footerLocation) footerLocation.textContent = `${defaultLocation}, Tanzania`;
+
+  renderAnnouncement();
+  applyRegistrationAvailability();
+  applyDefaultLocationIfNeeded();
+}
+
+function renderAnnouncement() {
+  const banner = document.getElementById('siteAnnouncement');
+  const textEl = document.getElementById('siteAnnouncementText');
+  if (!banner || !textEl) return;
+  const text = String(siteSettings.announcement_text || '').trim();
+  if (!siteSettings.announcement_active || !text) {
+    banner.hidden = true;
+    textEl.textContent = '';
+    return;
+  }
+  let dismissed = '';
+  try { dismissed = localStorage.getItem(ANNOUNCEMENT_DISMISS_KEY) || ''; } catch { }
+  textEl.textContent = text;
+  banner.hidden = dismissed === text;
+}
+
+function dismissAnnouncement() {
+  const text = String(siteSettings.announcement_text || '').trim();
+  try { if (text) localStorage.setItem(ANNOUNCEMENT_DISMISS_KEY, text); } catch { }
+  const banner = document.getElementById('siteAnnouncement');
+  if (banner) banner.hidden = true;
+}
+
+function applyRegistrationAvailability() {
+  const customerEnabled = customerRegistrationEnabled();
+  const vendorEnabled = vendorRegistrationEnabled();
+  document.querySelectorAll('[data-customer-registration-entry]').forEach(el => { el.hidden = !customerEnabled; });
+  document.querySelectorAll('[data-vendor-registration-entry]').forEach(el => { el.hidden = !vendorEnabled; });
+  syncAuthRoleOptions();
 }
 
 // ============ SESSION MANAGEMENT ============
@@ -394,6 +595,7 @@ function profileFromRow(role, row, user) {
     };
   } else if (role === 'customer') {
     profile.phone = row.phone || meta.phone || '';
+    profile.deliveryRegion = row.delivery_region || meta.deliveryRegion || '';
     profile.nationalId = row.national_id || meta.nationalId || '';
     profile.tin = row.tin || meta.tin || '';
     profile.paymentAccount = row.payment_account || meta.paymentAccount || '';
@@ -442,6 +644,7 @@ function profilePayloadFor(user, role) {
     email,
     name,
     phone: meta.phone || '',
+    delivery_region: meta.deliveryRegion || null,
     national_id: meta.nationalId || '',
     tin: meta.tin || '',
     payment_account: meta.paymentAccount || '',
@@ -555,6 +758,10 @@ async function resolveUserProfile(user, { createIfMissing = true } = {}) {
   return profileFromRow(role, created || { email: user.email }, user);
 }
 
+function isSignedInCustomer() {
+  return Boolean(currentUser && currentUser.role === 'customer' && currentUser.id && currentUser.persisted !== false);
+}
+
 async function restoreSession() {
   try {
     const { data, error } = await _supabase.auth.getSession();
@@ -567,6 +774,7 @@ async function restoreSession() {
     if (profile) {
       saveSession(profile);
       updateAuthUI();
+      if (profile.role === 'customer') syncCustomerAccountState();
     } else {
       // The account no longer exists, so only clear the local token. A global
       // sign-out would call /auth/v1/logout with a dead JWT and return 403.
@@ -601,8 +809,12 @@ function updateAuthUI() {
   const dashboard = {
     admin: { href: '/admin', label: 'Admin Console' },
     vendor: { href: '/vendor', label: 'Vendor Dashboard' },
-    customer: { href: '/customer', label: 'My Account' }
+    customer: { href: '/#account', label: 'My Account' }
   };
+  const customerLinks = document.querySelectorAll('[data-customer-account-link]');
+  const mobileAccountLinks = document.getElementById('mobileAccountLinks');
+  const userDashboardBtn = document.getElementById('userDashboardBtn');
+  const isCustomer = Boolean(currentUser && currentUser.role === 'customer');
 
   if (currentUser) {
     const destination = dashboard[currentUser.role] || dashboard.customer;
@@ -611,7 +823,13 @@ function updateAuthUI() {
     if (userMenu) userMenu.style.display = 'flex';
     if (userNameEl) userNameEl.textContent = (currentUser.name || 'Account').split(' ')[0];
     const dashBtn = document.getElementById('userDashboardBtn');
-    if (dashBtn) dashBtn.textContent = destination.label;
+    if (dashBtn) {
+      dashBtn.hidden = isCustomer;
+      dashBtn.textContent = destination.label;
+    }
+    customerLinks.forEach(link => { link.hidden = !isCustomer; });
+    if (mobileAccountLinks) mobileAccountLinks.hidden = !isCustomer;
+    if (userDashboardBtn && !isCustomer) userDashboardBtn.textContent = destination.label;
     if (footerDashboardItem && footerDashboardLink) {
       footerDashboardLink.textContent = destination.label;
       footerDashboardLink.href = destination.href;
@@ -619,7 +837,7 @@ function updateAuthUI() {
     }
     if (mobileAuthBtn) {
       mobileAuthBtn.textContent = 'My Account';
-      mobileAuthBtn.onclick = openAccountDashboard;
+      mobileAuthBtn.onclick = function () { openAccountDashboard(); };
       mobileAuthBtn.style.display = 'flex';
     }
     if (mobileVendorBtn) mobileVendorBtn.style.display = 'none';
@@ -629,9 +847,12 @@ function updateAuthUI() {
     if (vendorBtn) vendorBtn.style.removeProperty('display');
     if (userMenu) userMenu.style.display = 'none';
     if (footerDashboardItem) footerDashboardItem.hidden = true;
+    customerLinks.forEach(link => { link.hidden = true; });
+    if (mobileAccountLinks) mobileAccountLinks.hidden = true;
+    if (userDashboardBtn) userDashboardBtn.hidden = false;
     if (mobileAuthBtn) {
       mobileAuthBtn.textContent = 'Sign In';
-      mobileAuthBtn.onclick = () => openAuthModal();
+      mobileAuthBtn.onclick = function () { openAuthModal(); };
       mobileAuthBtn.style.display = 'flex';
     }
     if (mobileVendorBtn) mobileVendorBtn.style.display = 'flex';
@@ -639,15 +860,20 @@ function updateAuthUI() {
   }
 }
 
-function openAccountDashboard() {
+function closeUserMenu() {
+  const userMenu = document.getElementById('userMenu');
+  const btn = document.getElementById('userMenuBtn');
+  if (userMenu) userMenu.classList.remove('open');
+  if (btn) btn.setAttribute('aria-expanded', 'false');
+}
+
+function openAccountDashboard(tab) {
   if (!currentUser) { openAuthModal('signin'); return; }
-  if (currentUser.suspended) { showToast('This account is suspended. Please contact support.', 'danger'); return; }
-  const destination = currentUser.role === 'admin'
-    ? '/admin'
-    : currentUser.role === 'vendor'
-      ? '/vendor'
-      : '/customer';
-  window.location.href = destination;
+  closeUserMenu();
+  if (currentUser.role === 'admin') { window.location.href = '/admin'; return; }
+  if (currentUser.role === 'vendor') { window.location.href = '/vendor'; return; }
+  if (tab === 'dashboard') tab = 'orders';
+  openAccountDrawer(tab || 'orders');
 }
 
 async function signOutUser() {
@@ -657,8 +883,12 @@ async function signOutUser() {
     console.warn('Sign out failed:', err);
   }
   sessionStorage.removeItem('sb_session');
+  closeAccountDrawer({silent: true});
+  unsubscribeWishlistRealtime();
+  resetAccountState();
   clearSession();
   closeMobileMenu();
+  closeUserMenu();
   showToast('Signed out', 'info');
 }
 
@@ -698,9 +928,33 @@ function resetAuthFlow() {
   document.getElementById('vendorForm').style.display = 'block';
   document.getElementById('authStep1').style.display = 'block';
   document.querySelectorAll('.role-card').forEach(c => c.classList.remove('selected'));
-  document.getElementById('roleCustomer').classList.add('selected');
-  selectedAuthRole = 'customer';
-  document.getElementById('roleNextBtn').disabled = false;
+  selectedAuthRole = null;
+  syncAuthRoleOptions();
+}
+
+function syncAuthRoleOptions() {
+  const customerEnabled = customerRegistrationEnabled();
+  const vendorEnabled = vendorRegistrationEnabled();
+  const customerCard = document.getElementById('roleCustomer');
+  const vendorCard = document.getElementById('roleVendor');
+  if (customerCard) {
+    customerCard.hidden = !customerEnabled;
+    customerCard.disabled = !customerEnabled;
+  }
+  if (vendorCard) {
+    vendorCard.hidden = !vendorEnabled;
+    vendorCard.disabled = !vendorEnabled;
+  }
+  if (selectedAuthRole === 'customer' && !customerEnabled) selectedAuthRole = null;
+  if (selectedAuthRole === 'vendor' && !vendorEnabled) selectedAuthRole = null;
+  if (!selectedAuthRole) {
+    if (customerEnabled) selectedAuthRole = 'customer';
+    else if (vendorEnabled) selectedAuthRole = 'vendor';
+  }
+  if (customerCard) customerCard.classList.toggle('selected', selectedAuthRole === 'customer');
+  if (vendorCard) vendorCard.classList.toggle('selected', selectedAuthRole === 'vendor');
+  const next = document.getElementById('roleNextBtn');
+  if (next) next.disabled = !selectedAuthRole;
 }
 
 function updateAuthStepsUI() {
@@ -714,15 +968,26 @@ function updateAuthStepsUI() {
 }
 
 function selectAuthRole(role) {
+  if (role === 'customer' && !customerRegistrationEnabled()) return;
+  if (role === 'vendor' && !vendorRegistrationEnabled()) return;
   selectedAuthRole = role;
-  document.getElementById('roleCustomer').classList.toggle('selected', role === 'customer');
-  document.getElementById('roleVendor').classList.toggle('selected', role === 'vendor');
-  document.getElementById('roleNextBtn').disabled = false;
+  document.getElementById('roleCustomer')?.classList.toggle('selected', role === 'customer');
+  document.getElementById('roleVendor')?.classList.toggle('selected', role === 'vendor');
+  const next = document.getElementById('roleNextBtn');
+  if (next) next.disabled = false;
 }
 
 function nextAuthStep() {
   if (authStep === 1) {
-    if (!selectedAuthRole) return;
+    if (selectedAuthRole === 'customer' && !customerRegistrationEnabled()) selectedAuthRole = null;
+    if (selectedAuthRole === 'vendor' && !vendorRegistrationEnabled()) selectedAuthRole = null;
+    if (!selectedAuthRole) {
+      syncAuthRoleOptions();
+      if (!selectedAuthRole) {
+        showToast('New account registration is temporarily closed. Please contact support.', 'warning', 6000);
+        return;
+      }
+    }
     authStep = 2;
     document.getElementById('authStep1').style.display = 'none';
     if (selectedAuthRole === 'customer') {
@@ -786,7 +1051,11 @@ function switchAuthTab(tab) {
   const authStep2Vendor = document.getElementById('authStep2Vendor');
   const authStep3 = document.getElementById('authStep3');
 
-  if (tab === 'signin') {
+  const registrationOpen = customerRegistrationEnabled() || vendorRegistrationEnabled();
+  if (tab === 'signin' || !registrationOpen) {
+    if (tab !== 'signin' && !registrationOpen) {
+      showToast('New account registration is temporarily closed. Please sign in or contact support.', 'warning', 6000);
+    }
     if (signinForm) signinForm.style.display = 'block';
     if (authStep1) authStep1.style.display = 'none';
     if (authStep2) authStep2.style.display = 'none';
@@ -808,7 +1077,20 @@ function openAuthModal(tab = 'signin') {
   switchAuthTab(tab);
 }
 
+function openCustomerRegistration() {
+  if (!customerRegistrationEnabled()) {
+    showToast('New customer registration is temporarily closed. Please sign in or contact support.', 'warning', 6000);
+    return;
+  }
+  openAuthModal('register');
+  selectAuthRole('customer');
+}
+
 function openVendorRegistration() {
+  if (!vendorRegistrationEnabled()) {
+    showToast('New supplier registration is temporarily closed. Please contact support for help.', 'warning', 6000);
+    return;
+  }
   openAuthModal('register');
   selectAuthRole('vendor');
   nextAuthStep();
@@ -938,23 +1220,171 @@ function useMyLocation() {
   );
 }
 
+function readStoredLocation() {
+  try { return String(localStorage.getItem(LOCATION_KEY) || '').trim(); } catch { return ''; }
+}
+
+function ensureSelectOption(select, value) {
+  if (!select || !value) return;
+  if (!Array.from(select.options).some(option => option.value === value)) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  }
+}
+
+function updateLocationDisplays() {
+  const headerLocation = document.getElementById('location-text');
+  if (headerLocation) headerLocation.textContent = currentLocation;
+  const mobileLocation = document.getElementById('mobileLocationName');
+  if (mobileLocation) mobileLocation.textContent = currentLocation;
+  const modalSelect = document.getElementById('locationRegionSelect');
+  if (modalSelect) {
+    ensureSelectOption(modalSelect, currentLocation);
+    if (modalSelect.options.length > 1) modalSelect.value = currentLocation;
+  }
+  const filterLocation = document.getElementById('filterLocation');
+  if (filterLocation) {
+    ensureSelectOption(filterLocation, currentLocation);
+    if (activeFilters.location) filterLocation.value = activeFilters.location;
+  }
+  const accountSelect = document.getElementById('accountLocationSelect');
+  if (accountSelect) {
+    ensureSelectOption(accountSelect, currentLocation);
+    accountSelect.value = currentLocation;
+  }
+}
+
+function applyDeliveryLocation(region, {persist = true, filter = false} = {}) {
+  const next = String(region || '').trim();
+  if (!next) return false;
+  currentLocation = next;
+  if (persist) {
+    try { localStorage.setItem(LOCATION_KEY, next); } catch { }
+  }
+  updateLocationDisplays();
+  if (filter) {
+    activeFilters = {...activeFilters, location: next};
+    setProductFilters(activeFilters, {scroll: false});
+  }
+  return true;
+}
+
+function applyDefaultLocationIfNeeded() {
+  if (readStoredLocation()) {
+    updateLocationDisplays();
+    return;
+  }
+  const accountRegion = currentUser && currentUser.role === 'customer' ? String(currentUser.deliveryRegion || '').trim() : '';
+  if (accountRegion) {
+    updateLocationDisplays();
+    return;
+  }
+  const fallback = String(siteSettings.default_location || SITE_SETTINGS_DEFAULTS.default_location).trim();
+  if (!fallback) return;
+  applyDeliveryLocation(fallback, {persist: false, filter: false});
+}
+
+function syncAccountLocationPanel() {
+  const select = document.getElementById('accountLocationSelect');
+  if (!select) return;
+  const desired = String(currentUser?.deliveryRegion || currentLocation || siteSettings.default_location || SITE_SETTINGS_DEFAULTS.default_location).trim();
+  if (select.dataset.regionsReady !== '1') {
+    select.innerHTML = '<option value="">Select region</option>' + REGIONS.map(region => `<option value="${esc(region)}">${esc(region)}</option>`).join('');
+    select.dataset.regionsReady = '1';
+  }
+  ensureSelectOption(select, desired);
+  select.value = desired;
+  const button = document.getElementById('accountLocationSaveBtn');
+  if (button) button.disabled = Boolean(currentUser?.suspended);
+}
+
+async function persistCustomerLocation(region) {
+  const next = String(region || '').trim();
+  if (!next || !isSignedInCustomer()) return false;
+  if (currentUser.suspended) return false;
+  const customerId = currentUser.id;
+  try {
+    const {data, error} = await _supabase
+      .from('customers')
+      .update({delivery_region: next})
+      .eq('id', customerId)
+      .select('id,delivery_region')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error('Your delivery location could not be saved.');
+    if (currentUser && currentUser.id === customerId) {
+      currentUser = {...currentUser, deliveryRegion: data.delivery_region || next};
+      saveSession(currentUser);
+    }
+    return true;
+  } catch (error) {
+    console.warn('Location could not be saved to your account:', error?.message || error);
+    return false;
+  }
+}
+
+function syncLocationWithAccount() {
+  if (!currentUser || currentUser.role !== 'customer') {
+    updateLocationDisplays();
+    return;
+  }
+  const accountRegion = String(currentUser.deliveryRegion || '').trim();
+  if (accountRegion) {
+    applyDeliveryLocation(accountRegion, {persist: true, filter: false});
+  } else {
+    const stored = readStoredLocation();
+    const fallback = stored || String(siteSettings.default_location || SITE_SETTINGS_DEFAULTS.default_location).trim();
+    if (fallback) applyDeliveryLocation(fallback, {persist: false, filter: false});
+    else updateLocationDisplays();
+  }
+  syncAccountLocationPanel();
+}
+
+async function saveAccountLocation(event) {
+  if (event) event.preventDefault();
+  if (!isSignedInCustomer()) {
+    showToast('Please sign in to save a delivery location.', 'warning');
+    return;
+  }
+  if (currentUser.suspended) {
+    showToast('Your account is suspended. Contact support to restore your account.', 'danger');
+    return;
+  }
+  const select = document.getElementById('accountLocationSelect');
+  const region = select ? String(select.value || '').trim() : '';
+  if (!region) {
+    showToast('Please choose a delivery region.', 'warning');
+    select?.focus();
+    return;
+  }
+  const button = document.getElementById('accountLocationSaveBtn');
+  if (button) button.disabled = true;
+  showLoading('Saving your location...');
+  try {
+    const saved = await persistCustomerLocation(region);
+    if (!saved) throw new Error('Your delivery location could not be saved. Please try again.');
+    applyDeliveryLocation(region, {persist: true, filter: true});
+    showToast(`Delivery location saved to ${region}.`, 'success');
+  } catch (error) {
+    showToast(error?.message || 'Could not save your location.', 'danger');
+  } finally {
+    hideLoading();
+    if (button) button.disabled = Boolean(currentUser?.suspended);
+  }
+}
+
 function saveLocation() {
-  const region = document.getElementById('locationRegionSelect').value;
+  const select = document.getElementById('locationRegionSelect');
+  const region = select ? String(select.value || '').trim() : '';
   if (!region) {
     showToast('Please select a region', 'warning');
     return;
   }
-  currentLocation = region;
-  try { localStorage.setItem(LOCATION_KEY, region); } catch { }
-  const headerLocation = document.getElementById('location-text');
-  if (headerLocation) headerLocation.textContent = region;
-  const mobileLocation = document.getElementById('mobileLocationName');
-  if (mobileLocation) mobileLocation.textContent = region;
-  const filterLocation = document.getElementById('filterLocation');
-  if (filterLocation) filterLocation.value = region;
+  applyDeliveryLocation(region, {persist: true, filter: true});
   closeModal('locationModal');
-  activeFilters = {...activeFilters, location: region};
-  setProductFilters(activeFilters, {scroll: false});
+  persistCustomerLocation(region);
   showToast(`Delivery location set to ${region}. Showing suppliers there.`, 'success');
 }
 
@@ -1101,6 +1531,7 @@ document.addEventListener('click', (e) => {
   const wishlistAdd = e.target.closest('[data-wishlist-add]');
   if (wishlistAdd) {
     e.stopPropagation();
+    if (wishlistAdd.closest('#accountOverlay')) closeAccountDrawer({silent: true});
     closeWishlist();
     addToCartById(wishlistAdd.dataset.wishlistAdd);
     return;
@@ -1213,6 +1644,11 @@ async function openCheckout() {
     closeCart();
     openAuthModal('signin');
     showToast('Please sign in to checkout', 'info');
+    return;
+  }
+  if (currentUser.suspended) {
+    closeCart();
+    showToast('Your account is suspended. You cannot place new orders. Please contact support.', 'danger', 6000);
     return;
   }
   closeCart();
@@ -1346,6 +1782,11 @@ async function placeOrder(event) {
     closeModal('checkoutModal');
     openAuthModal('signin');
     showToast('Please sign in to place your order', 'info');
+    return;
+  }
+  if (currentUser.suspended) {
+    closeModal('checkoutModal');
+    showToast('Your account is suspended. You cannot place orders. Please contact support.', 'danger', 6000);
     return;
   }
   if (USE_DEMO_PRODUCTS) {
@@ -1491,6 +1932,10 @@ async function submitPaymentProof(event) {
   event.preventDefault();
   const form = event.currentTarget || event.target;
   if (!form) return;
+  if (currentUser?.suspended) {
+    showToast('Your account is suspended. Payment references cannot be submitted right now.', 'danger', 6000);
+    return;
+  }
   const groupId = String(form.dataset.groupId || '').trim();
   const referenceField = form.elements.namedItem('reference');
   const reference = String(referenceField?.value || '').trim();
@@ -1579,6 +2024,8 @@ function updateWishlistUI() {
   if (countEl) countEl.textContent = String(count);
   const mobileCount = document.getElementById('mobileWishlistCount');
   if (mobileCount) mobileCount.textContent = String(count);
+  const accountCount = document.getElementById('accountWishlistCount');
+  if (accountCount) accountCount.textContent = String(count);
   const button = document.getElementById('wishlistBtn');
   if (button) button.setAttribute('aria-label', `Wishlist, ${count} saved item${count === 1 ? '' : 's'}`);
   const footer = document.getElementById('wishlistFooter');
@@ -1587,6 +2034,7 @@ function updateWishlistUI() {
   if (itemCount) itemCount.textContent = String(count);
   const plural = document.getElementById('wishlistItemPlural');
   if (plural) plural.textContent = count === 1 ? '' : 's';
+  if (accountDrawerOpen && accountActiveTab === 'wishlist') renderAccountWishlist();
 }
 
 function toggleWishlist(productId, trigger) {
@@ -1596,12 +2044,170 @@ function toggleWishlist(productId, trigger) {
   wishlist = wasSaved ? wishlist.filter(item => item !== id) : [...wishlist, id];
   saveWishlist();
   renderWishlistDrawer();
+  renderAccountWishlist();
+  persistWishlistToggle(id, !wasSaved);
   if (trigger) {
     trigger.classList.toggle('is-saved', !wasSaved);
     trigger.setAttribute('aria-pressed', String(!wasSaved));
     trigger.setAttribute('aria-label', `${wasSaved ? 'Save' : 'Remove'} ${product?.name || 'product'} ${wasSaved ? 'to' : 'from'} wishlist`);
   }
   showToast(wasSaved ? 'Removed from wishlist' : 'Saved to wishlist', wasSaved ? 'info' : 'success');
+}
+
+async function persistWishlistToggle(productId, added) {
+  if (!isSignedInCustomer()) return;
+  const id = String(productId);
+  if (!UUID_PATTERN.test(id)) return;
+  const customerId = currentUser.id;
+  try {
+    let error = null;
+    if (added) {
+      ({error} = await _supabase.from('wishlists').insert({customer_id: customerId, product_id: id}));
+      if (error && error.code === '23505') error = null;
+    } else {
+      ({error} = await _supabase.from('wishlists').delete().eq('customer_id', customerId).eq('product_id', id));
+    }
+    if (error) throw error;
+  } catch (error) {
+    console.warn('Wishlist update failed:', error?.message || error);
+    if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+    if (added) wishlist = wishlist.filter(item => item !== id);
+    else if (!wishlist.includes(id)) wishlist = [...wishlist, id];
+    saveStoredList(WISHLIST_KEY, wishlist);
+    updateWishlistUI();
+    renderWishlistDrawer();
+    renderAccountWishlist();
+    showToast('Could not update your saved items. Please try again.', 'danger');
+  }
+}
+
+async function syncWishlistWithAccount() {
+  if (!isSignedInCustomer()) return;
+  const customerId = currentUser.id;
+  const localIds = new Set(wishlist.map(String));
+  try {
+    const {data, error} = await _supabase
+      .from('wishlists')
+      .select('product_id')
+      .eq('customer_id', customerId);
+    if (error) throw error;
+    if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+    const remoteIds = new Set((data || []).map(row => String(row.product_id)));
+    const toUpload = [...localIds].filter(id => UUID_PATTERN.test(id) && !remoteIds.has(id));
+    for (const id of toUpload) {
+      const {error: insertError} = await _supabase
+        .from('wishlists')
+        .insert({customer_id: customerId, product_id: id});
+      if (!insertError || insertError.code === '23505') remoteIds.add(id);
+    }
+    wishlist = [...remoteIds];
+    saveStoredList(WISHLIST_KEY, wishlist);
+    updateWishlistUI();
+    renderWishlistDrawer();
+    renderAccountWishlist();
+  } catch (error) {
+    console.warn('Wishlist sync failed:', error?.message || error);
+  }
+  if (isSignedInCustomer() && currentUser.id === customerId) subscribeWishlistRealtime();
+}
+
+function subscribeWishlistRealtime() {
+  if (!isSignedInCustomer()) return;
+  const customerId = currentUser.id;
+  if (wishlistRealtimeChannel && wishlistRealtimeCustomerId === customerId) return;
+  unsubscribeWishlistRealtime();
+  try {
+    const unique = Math.random().toString(36).slice(2, 8);
+    const channel = _supabase
+      .channel(`wishlist-sync-${customerId.slice(0, 8)}-${unique}`)
+      .on('postgres_changes', {
+        event: '*',
+        schema: 'public',
+        table: 'wishlists',
+        filter: `customer_id=eq.${customerId}`
+      }, () => scheduleWishlistRefresh())
+      .subscribe(status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('Wishlist realtime status:', status);
+        }
+      });
+    wishlistRealtimeChannel = channel;
+    wishlistRealtimeCustomerId = customerId;
+  } catch (error) {
+    console.warn('Wishlist realtime subscription failed:', error?.message || error);
+  }
+}
+
+function unsubscribeWishlistRealtime() {
+  if (wishlistRefreshTimer) {
+    clearTimeout(wishlistRefreshTimer);
+    wishlistRefreshTimer = null;
+  }
+  wishlistRealtimeCustomerId = '';
+  if (!wishlistRealtimeChannel) return;
+  try { _supabase.removeChannel(wishlistRealtimeChannel); } catch { }
+  wishlistRealtimeChannel = null;
+}
+
+function scheduleWishlistRefresh(delay = 200) {
+  if (wishlistRefreshTimer) clearTimeout(wishlistRefreshTimer);
+  wishlistRefreshTimer = setTimeout(() => {
+    wishlistRefreshTimer = null;
+    syncWishlistFromRemote().catch(error => console.warn('Wishlist refresh failed:', error?.message || error));
+  }, delay);
+}
+
+async function syncWishlistFromRemote() {
+  if (!isSignedInCustomer()) return;
+  const customerId = currentUser.id;
+  try {
+    const {data, error} = await _supabase
+      .from('wishlists')
+      .select('product_id')
+      .eq('customer_id', customerId);
+    if (error) throw error;
+    if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+    wishlist = (data || []).map(row => String(row.product_id));
+    saveStoredList(WISHLIST_KEY, wishlist);
+    updateWishlistUI();
+    renderWishlistDrawer();
+    renderAccountWishlist();
+  } catch (error) {
+    console.warn('Wishlist refresh failed:', error?.message || error);
+  }
+}
+
+function renderAccountWishlist() {
+  const container = document.getElementById('accountWishlist');
+  const countEl = document.getElementById('accountWishlistCount');
+  if (countEl) countEl.textContent = String(wishlist.length);
+  if (!container) return;
+  const items = wishlist
+    .map(id => allProducts.find(product => String(product.id) === String(id)))
+    .filter(Boolean);
+  if (!items.length) {
+    container.innerHTML = accountEmptyHtml('♡', 'No saved materials yet', 'Tap the heart on any product to keep it here for later.', '<button type="button" class="btn btn-primary btn-sm" onclick="closeAccountDrawer();scrollToProducts()">Browse materials</button>');
+    return;
+  }
+  container.innerHTML = `<div class="account-wishlist-list">${items.map(product => {
+    const stock = Number(product.stock || 0);
+    return `<article class="wishlist-item account-wishlist-item">
+      <img src="${productImage(product)}" alt="${esc(product.name)}" width="64" height="64" loading="lazy"
+        onerror="this.onerror=null;this.src='assets/product-placeholder.svg'">
+      <div class="wishlist-item-info">
+        <span class="wishlist-item-brand">${esc(productBrand(product))}</span>
+        <h3>${esc(product.name)}</h3>
+        <p>${formatPrice(product.price)} <span>/${esc(product.unit || 'unit')}</span></p>
+        <span class="wishlist-item-vendor">${esc(product.vendor || 'Verified supplier')}</span>
+      </div>
+      <div class="wishlist-item-actions">
+        <button type="button" class="btn btn-primary btn-sm" data-wishlist-add="${esc(product.id)}" ${stock <= 0 ? 'disabled' : ''}>
+          ${stock <= 0 ? 'Out of stock' : 'Add to cart'}
+        </button>
+        <button type="button" class="wishlist-remove" data-wishlist-remove="${esc(product.id)}" aria-label="Remove ${esc(product.name)} from wishlist">Remove</button>
+      </div>
+    </article>`;
+  }).join('')}</div>`;
 }
 
 function renderWishlistDrawer() {
@@ -1659,10 +2265,11 @@ function openWishlist() {
   renderWishlistDrawer();
   overlay.hidden = false;
   syncBodyScrollLock();
-  requestAnimationFrame(() => {
-    overlay.classList.add('is-open');
-    overlay.querySelector('.modal-close')?.focus({preventScroll: true});
-  });
+  // Force a reflow so the opening transition runs, then mark open
+  // synchronously (rAF is paused in background/headless tabs).
+  void overlay.offsetWidth;
+  overlay.classList.add('is-open');
+  overlay.querySelector('.modal-close')?.focus({preventScroll: true});
 }
 
 function closeWishlist() {
@@ -1702,6 +2309,1076 @@ function addAllWishlistToCart() {
   closeWishlist();
   openCart();
   showToast(`${added} wishlist item${added === 1 ? '' : 's'} added to cart`, 'success');
+}
+
+// ============ ACCOUNT DRAWER, ORDERS & CUSTOMER SYNC ============
+const ACCOUNT_TABS = ['orders', 'profile', 'wishlist', 'deliveries', 'location'];
+
+function lowerText(value) {
+  return String(value || '').trim().toLowerCase();
+}
+
+function accountAsArray(value) {
+  if (Array.isArray(value)) return value;
+  if (typeof value !== 'string') return [];
+  try {
+    const parsed = JSON.parse(value);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function accountAsObject(value) {
+  if (value && typeof value === 'object' && !Array.isArray(value)) return value;
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      const parsed = JSON.parse(value);
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function accountItemCount(order) {
+  return accountAsArray(order && order.items).reduce((sum, item) => sum + (Number(item.quantity) || 0), 0);
+}
+
+function accountStatusTone(status) {
+  const raw = lowerText(status);
+  if (['delivered', 'completed', 'paid', 'approved', 'active', 'verified', 'settled'].includes(raw)) return 'success';
+  if (['cancelled', 'canceled', 'rejected', 'failed', 'suspended'].includes(raw)) return 'danger';
+  if (['processing', 'confirmed', 'shipped', 'in_progress', 'info', 'submitted'].includes(raw)) return 'info';
+  if (['pending', 'draft', 'warning', 'unpaid'].includes(raw)) return 'warning';
+  return 'neutral';
+}
+
+function accountStatusPill(status, label) {
+  const raw = lowerText(status) || 'pending';
+  const text = label || raw.replace(/_/g, ' ');
+  return `<span class="status-pill is-${accountStatusTone(raw)}">${esc(text)}</span>`;
+}
+
+function accountPaymentStatusLabel(status) {
+  const labels = {
+    pending: 'Payment pending',
+    submitted: 'Awaiting verification',
+    paid: 'Paid',
+    rejected: 'Payment rejected',
+    refunded: 'Refunded'
+  };
+  const raw = lowerText(status) || 'pending';
+  return labels[raw] || raw.replace(/_/g, ' ');
+}
+
+function accountPaymentStatusPill(status) {
+  const raw = lowerText(status) || 'pending';
+  return `<span class="status-pill is-${accountStatusTone(raw)}">${esc(accountPaymentStatusLabel(raw))}</span>`;
+}
+
+function accountPaymentLabel(method) {
+  const labels = {
+    cash_on_delivery: 'Cash on delivery',
+    mpesa_on_delivery: 'M-Pesa on delivery',
+    mpesa: 'M-Pesa',
+    tigopesa: 'Mixx by Yas (Tigo Pesa)',
+    airtel: 'Airtel Money',
+    halopesa: 'HaloPesa',
+    bank_transfer: 'Bank transfer'
+  };
+  const raw = lowerText(method);
+  return labels[raw] || (raw ? raw.replace(/_/g, ' ') : 'Cash on delivery');
+}
+
+function accountPaymentCollects(order) {
+  const payment = order && order.payment;
+  if (!payment || typeof payment !== 'object') return false;
+  return payment.collects_to_platform === true || payment.collects_to_platform === 'true';
+}
+
+function accountFormatDate(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleDateString('en-GB', {day: '2-digit', month: 'short', year: 'numeric'});
+}
+
+function accountFormatDateTime(value) {
+  if (!value) return '—';
+  const date = new Date(value);
+  return Number.isNaN(date.getTime())
+    ? '—'
+    : date.toLocaleString('en-GB', {
+      day: '2-digit',
+      month: 'short',
+      year: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit'
+    });
+}
+
+function accountVendorLabel(email) {
+  const key = lowerText(email);
+  if (key && accountVendorNames[key]) return accountVendorNames[key];
+  const raw = String(email || '').split('@')[0];
+  if (!raw) return 'Verified vendor';
+  return raw.replace(/[._-]+/g, ' ').replace(/\b\w/g, character => character.toUpperCase());
+}
+
+function groupAccountOrders(orders) {
+  const groups = new Map();
+  (Array.isArray(orders) ? orders : []).forEach(order => {
+    const key = String(order.group_id || order.id || '');
+    if (!key) return;
+    if (!groups.has(key)) groups.set(key, {key, orders: []});
+    groups.get(key).orders.push(order);
+  });
+
+  return Array.from(groups.values()).map(group => {
+    const shipments = group.orders.slice().sort((a, b) => new Date(a.date || 0) - new Date(b.date || 0));
+    const statuses = shipments.map(order => lowerText(order.status));
+    const delivered = statuses.filter(status => status === 'delivered').length;
+    const cancelled = statuses.filter(status => status === 'cancelled' || status === 'canceled').length;
+    const open = statuses.some(status => !['delivered', 'cancelled', 'canceled'].includes(status));
+    const itemCount = shipments.reduce((sum, order) => sum + accountItemCount(order), 0);
+    const total = shipments.reduce((sum, order) => sum + (Number(order.total) || 0), 0);
+    const latest = shipments.reduce((value, order) => {
+      const time = new Date(order.date || 0).getTime();
+      return Number.isFinite(time) && time > value ? time : value;
+    }, 0);
+
+    let status = 'pending';
+    let label = 'Pending';
+    if (cancelled === shipments.length) {
+      status = 'cancelled';
+      label = 'Cancelled';
+    } else if (delivered === shipments.length) {
+      status = 'delivered';
+      label = 'Delivered';
+    } else if (delivered > 0) {
+      status = 'delivered';
+      label = `${delivered} of ${shipments.length} delivered`;
+    } else if (statuses.includes('processing')) {
+      status = 'processing';
+      label = 'Processing';
+    } else if (statuses.includes('confirmed')) {
+      status = 'confirmed';
+      label = 'Confirmed';
+    } else if (statuses.includes('shipped')) {
+      status = 'shipped';
+      label = 'Shipped';
+    }
+
+    const first = shipments[0] || {};
+    const payment = accountAsObject(first.payment);
+    const paymentStatus = lowerText(payment.status) || 'pending';
+    const collects = accountPaymentCollects(first);
+
+    return {
+      key: group.key,
+      orders: shipments,
+      total,
+      date: latest ? new Date(latest).toISOString() : null,
+      itemCount,
+      vendorCount: shipments.length,
+      status,
+      label,
+      open,
+      payment,
+      paymentStatus,
+      collects,
+      paymentDue: collects && ['pending', 'rejected'].includes(paymentStatus)
+    };
+  }).sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+}
+
+function accountEmptyHtml(icon, title, message, actionHtml = '') {
+  return `<div class="account-empty">
+    <span class="account-empty-icon" aria-hidden="true">${esc(icon)}</span>
+    <h4>${esc(title)}</h4>
+    <p>${esc(message)}</p>
+    ${actionHtml}
+  </div>`;
+}
+
+function accountPaymentHtml(group) {
+  const payment = group.payment || {};
+  const methodLabel = accountPaymentLabel(payment.method);
+  const status = group.paymentStatus;
+  const firstOrder = group.orders[0] || {};
+  const delivery = accountAsObject(firstOrder.delivery);
+  const statusPill = accountPaymentStatusPill(status);
+  const suspended = Boolean(currentUser && currentUser.suspended);
+  const canSubmitStatus = status === 'pending' || status === 'rejected';
+
+  if (!group.collects) {
+    return `<section class="order-payment">
+      <div class="order-payment-head">
+        <strong>Payment on delivery</strong>
+        ${statusPill}
+      </div>
+      <p>Pay ${esc(methodLabel)} when your order arrives. The vendor collects the cash and settles the JengaNasi commission separately.</p>
+    </section>`;
+  }
+
+  let statusCopy = '';
+  if (status === 'submitted') {
+    statusCopy = `<p>Reference <strong class="mono">${esc(payment.customer_reference || 'submitted')}</strong> was submitted ${esc(accountFormatDateTime(payment.submitted_at))}. JengaNasi is verifying it now.</p>`;
+  } else if (status === 'rejected') {
+    statusCopy = `<p>Your previous payment reference was not verified${payment.verification_note ? `: ${esc(payment.verification_note)}` : '.'} Please resubmit a valid transaction reference.</p>`;
+  } else if (status === 'paid') {
+    statusCopy = `<p>Payment verified${payment.verified_at ? ` on ${esc(accountFormatDateTime(payment.verified_at))}` : ''}. The vendor is paid after delivery.</p>`;
+  } else {
+    statusCopy = `<p>Send <strong>${formatPrice(group.total)}</strong> to the ${esc(methodLabel)} account below, then submit the transaction reference.</p>`;
+  }
+
+  const rows = [];
+  if (payment.account_name) rows.push(`<div><span>Account name</span><strong>${esc(payment.account_name)}</strong></div>`);
+  if (payment.account_number) rows.push(`<div><span>Account number</span><strong class="mono">${esc(payment.account_number)}</strong></div>`);
+  const canSubmit = canSubmitStatus && !suspended;
+  const accountHtml = rows.length
+    ? `<div class="payment-account">${rows.join('')}</div>`
+    : canSubmit
+      ? '<p class="payment-warning">Account details are missing from this order. Please contact JengaNasi support before paying.</p>'
+      : '';
+
+  return `<section class="order-payment">
+    <div class="order-payment-head">
+      <strong>${esc(methodLabel)}</strong>
+      ${statusPill}
+    </div>
+    ${statusCopy}
+    ${accountHtml}
+    ${payment.instructions ? `<p class="order-payment-hint">${esc(payment.instructions)}</p>` : ''}
+    ${suspended && canSubmitStatus ? '<p class="payment-warning">Your account is suspended. Payment references cannot be submitted right now.</p>' : ''}
+    ${canSubmit ? `<form class="payment-proof-form" data-group-id="${esc(group.key)}" novalidate>
+      <div class="order-payment-fields">
+        <label class="field">
+          <span>Transaction reference</span>
+          <input name="reference" type="text" required minlength="4" maxlength="80" autocomplete="off" placeholder="e.g. MPESA 8N7K2L4Q">
+        </label>
+        <label class="field">
+          <span>Phone used to pay <span class="label-hint">(optional)</span></span>
+          <input name="payerPhone" type="tel" maxlength="40" autocomplete="tel" value="${esc(delivery.phone || '')}">
+        </label>
+      </div>
+      <label class="field">
+        <span>Note <span class="label-hint">(optional)</span></span>
+        <input name="note" type="text" maxlength="300" placeholder="Anything we should know">
+      </label>
+      <div class="form-actions">
+        <button type="submit" class="btn btn-primary btn-sm">Submit payment reference</button>
+      </div>
+    </form>` : ''}
+  </section>`;
+}
+
+function accountOrderCardHtml(group) {
+  const first = group.orders[0] || {};
+  const delivery = accountAsObject(first.delivery);
+  const tone = accountStatusTone(group.status);
+  const supportEmail = String(siteSettings.support_email || SITE_SETTINGS_DEFAULTS.support_email);
+
+  return `<details class="order-card" data-group="${esc(group.key)}">
+    <summary>
+      <div class="order-summary-main">
+        <span class="order-number">#${esc(group.key)}</span>
+        <span class="order-date">${esc(accountFormatDate(group.date))}</span>
+      </div>
+      <div class="order-summary-mid">
+        <strong>${group.vendorCount} ${group.vendorCount === 1 ? 'shipment' : 'shipments'} · ${group.itemCount} ${group.itemCount === 1 ? 'item' : 'items'}</strong>
+        <span>${esc(group.orders.map(order => accountVendorLabel(order.vendor_email)).join(' · '))}</span>
+      </div>
+      <div class="order-summary-side">
+        <span class="status-pill is-${tone}">${esc(group.label)}</span>
+        <span class="order-total">${formatPrice(group.total)}</span>
+        <span class="order-chevron" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg>
+        </span>
+      </div>
+    </summary>
+    <div class="order-card-body">
+      ${group.orders.map(order => {
+        const items = accountAsArray(order.items);
+        return `<section class="shipment">
+          <div class="shipment-head">
+            <strong>${esc(accountVendorLabel(order.vendor_email))}</strong>
+            ${accountStatusPill(order.status)}
+          </div>
+          <div class="shipment-items">
+            ${items.length ? items.map(item => {
+              const quantity = Number(item.quantity) || 0;
+              const lineTotal = Number(item.line_total) || (Number(item.price) || 0) * quantity;
+              return `<div class="shipment-item">
+                <span>${esc(item.name || 'Product')} · ${quantity} × ${formatPrice(Number(item.price) || 0)} / ${esc(item.unit || 'unit')}</span>
+                <span>${formatPrice(lineTotal)}</span>
+              </div>`;
+            }).join('') : '<div class="shipment-item"><span>No line items recorded.</span></div>'}
+          </div>
+          <div class="shipment-total"><span>Shipment total</span><strong>${formatPrice(order.total)}</strong></div>
+        </section>`;
+      }).join('')}
+
+      <div class="order-delivery">
+        <h4>Delivery</h4>
+        <p>${esc(delivery.address || 'Delivery address not recorded')}${delivery.region ? `, ${esc(delivery.region)}` : ''}</p>
+        <p>${esc(delivery.phone || 'Phone not recorded')}</p>
+      </div>
+
+      ${accountPaymentHtml(group)}
+
+      <div class="order-actions">
+        <a class="btn btn-outline btn-sm" href="mailto:${esc(supportEmail)}?subject=${encodeURIComponent('Order ' + group.key)}">Ask about this order</a>
+      </div>
+    </div>
+  </details>`;
+}
+
+function renderAccountStatus() {
+  const titleEl = document.getElementById('accountDrawerTitle');
+  const summaryEl = document.getElementById('accountDrawerSummary');
+  const notice = document.getElementById('accountSuspendedNotice');
+  const suspendedEmail = document.getElementById('accountSuspendedEmail');
+  const supportEmail = String(siteSettings.support_email || SITE_SETTINGS_DEFAULTS.support_email);
+  const name = currentUser?.name || 'Account';
+  const email = currentUser?.email || '';
+  const suspended = Boolean(currentUser?.suspended);
+  if (titleEl) titleEl.textContent = name;
+  if (summaryEl) summaryEl.textContent = email ? `${email}${suspended ? ' · Suspended' : ''}` : (suspended ? 'Account suspended' : '');
+  if (notice) notice.hidden = !suspended;
+  if (suspendedEmail) {
+    suspendedEmail.href = `mailto:${supportEmail}?subject=${encodeURIComponent('Account access')}`;
+    suspendedEmail.textContent = 'Contact support';
+  }
+  const profileBtn = document.getElementById('accountProfileSaveBtn');
+  if (profileBtn) profileBtn.disabled = suspended || accountProfileSaveBusy;
+  ['accountProfileName', 'accountProfilePhone'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.disabled = suspended;
+  });
+  const locationBtn = document.getElementById('accountLocationSaveBtn');
+  if (locationBtn) locationBtn.disabled = suspended;
+  const locationSelect = document.getElementById('accountLocationSelect');
+  if (locationSelect) locationSelect.disabled = suspended;
+}
+
+function setAccountProfileDirty(dirty) {
+  accountProfileDirty = Boolean(dirty);
+  const hint = document.getElementById('accountProfileDirtyHint');
+  if (hint) hint.hidden = !accountProfileDirty;
+}
+
+function populateAccountProfile({force = false} = {}) {
+  const nameInput = document.getElementById('accountProfileName');
+  const phoneInput = document.getElementById('accountProfilePhone');
+  const emailInput = document.getElementById('accountProfileEmail');
+  const user = currentUser || {};
+  if (emailInput) emailInput.value = user.email || '';
+  if (force || !accountProfileDirty) {
+    if (nameInput) nameInput.value = user.name || '';
+    if (phoneInput) phoneInput.value = user.phone || '';
+    setAccountProfileDirty(false);
+  }
+}
+
+function handleAccountProfileInput() {
+  const nameInput = document.getElementById('accountProfileName');
+  const phoneInput = document.getElementById('accountProfilePhone');
+  const user = currentUser || {};
+  const changed = Boolean(
+    (nameInput && nameInput.value.trim() !== String(user.name || '').trim()) ||
+    (phoneInput && phoneInput.value.trim() !== String(user.phone || '').trim())
+  );
+  setAccountProfileDirty(changed);
+}
+
+async function saveAccountProfile(event) {
+  if (event) event.preventDefault();
+  if (!isSignedInCustomer()) {
+    showToast('Please sign in to update your contact details.', 'warning');
+    return;
+  }
+  if (currentUser.suspended) {
+    showToast('Your account is suspended. Contact support to restore your account.', 'danger', 6000);
+    return;
+  }
+  if (accountProfileSaveBusy) return;
+  const nameInput = document.getElementById('accountProfileName');
+  const phoneInput = document.getElementById('accountProfilePhone');
+  const name = String(nameInput?.value || '').trim();
+  const phone = String(phoneInput?.value || '').trim();
+  if (!name) {
+    showToast('Enter your full name.', 'warning');
+    nameInput?.focus();
+    return;
+  }
+  if (name.length > 120) {
+    showToast('Full name must be 120 characters or fewer.', 'warning');
+    nameInput?.focus();
+    return;
+  }
+  if (phone && !/^(?:\+?255|0)\d{9}$/.test(phone.replace(/[^\d+]/g, ''))) {
+    showToast('Enter a valid Tanzanian phone number, for example +255 754 123 456.', 'warning');
+    phoneInput?.focus();
+    return;
+  }
+  const customerId = currentUser.id;
+  accountProfileSaveBusy = true;
+  const button = document.getElementById('accountProfileSaveBtn');
+  if (button) button.disabled = true;
+  showLoading('Saving your details...');
+  try {
+    const {data, error} = await _supabase
+      .from('customers')
+      .update({name, phone})
+      .eq('id', customerId)
+      .select('id,name,phone')
+      .maybeSingle();
+    if (error) throw error;
+    if (!data) throw new Error('Your customer profile could not be updated.');
+    if (!currentUser || currentUser.id !== customerId) return;
+    currentUser = {...currentUser, name: data.name || name, phone: data.phone || ''};
+    saveSession(currentUser);
+    updateAuthUI();
+    populateAccountProfile({force: true});
+    renderAccountStatus();
+    showToast('Contact details saved.', 'success');
+  } catch (error) {
+    console.warn('Customer profile update failed:', error?.message || error);
+    showToast('Could not save your details: ' + (error?.message || 'Unknown error'), 'danger');
+  } finally {
+    accountProfileSaveBusy = false;
+    hideLoading();
+    if (button) button.disabled = Boolean(currentUser?.suspended);
+  }
+}
+
+async function submitAccountPaymentReference(event, form) {
+  if (event) event.preventDefault();
+  if (!form) return;
+  if (!isSignedInCustomer()) {
+    showToast('Please sign in to submit a payment reference.', 'warning');
+    return;
+  }
+  if (currentUser.suspended) {
+    showToast('Your account is suspended. Payment references cannot be submitted right now.', 'danger', 6000);
+    return;
+  }
+  const groupId = String(form.dataset.groupId || '').trim();
+  const referenceField = form.elements.namedItem('reference');
+  const reference = String(referenceField?.value || '').trim();
+  const payerPhone = String(form.elements.namedItem('payerPhone')?.value || '').trim();
+  const note = String(form.elements.namedItem('note')?.value || '').trim();
+  if (!groupId) {
+    showToast('This order reference is missing. Please refresh My orders.', 'danger');
+    return;
+  }
+  if (reference.length < 4) {
+    showToast('Enter the transaction reference from your payment.', 'warning');
+    referenceField?.focus();
+    return;
+  }
+  const button = form.querySelector('button[type="submit"]');
+  if (button) button.disabled = true;
+  showLoading('Submitting your payment reference...');
+  try {
+    const {error} = await _supabase.rpc('submit_order_payment', {
+      p_group_id: groupId,
+      p_reference: reference,
+      p_payer_phone: payerPhone,
+      p_note: note
+    });
+    if (error) throw error;
+    showToast('Payment reference submitted. We will verify it shortly.', 'success');
+    await loadAccountOrders({force: true, silent: true});
+  } catch (error) {
+    console.warn('Payment reference submission failed:', error?.message || error);
+    showToast('Could not submit the reference: ' + (error?.message || 'Unknown error'), 'danger');
+  } finally {
+    hideLoading();
+    if (button && button.isConnected) button.disabled = false;
+  }
+}
+
+function renderAccountOrders() {
+  const container = document.getElementById('accountOrders');
+  const summary = document.getElementById('accountOrderSummary');
+  if (!container) return;
+  if (!isSignedInCustomer()) {
+    if (summary) summary.textContent = 'Sign in to see your orders.';
+    container.innerHTML = accountEmptyHtml('🔐', 'Sign in required', 'Your orders appear here once you are signed in.');
+    return;
+  }
+  if (!accountOrdersLoaded) {
+    if (accountOrdersError) {
+      if (summary) summary.textContent = 'Orders unavailable';
+      container.innerHTML = accountEmptyHtml('⚠️', 'Could not load your orders', accountOrdersError, '<button type="button" class="btn btn-primary btn-sm" data-account-action="refresh-orders">Try again</button>');
+    } else {
+      if (summary) summary.textContent = 'Loading your orders…';
+      container.innerHTML = '<div class="account-loading" role="status"><span class="checkout-spinner" aria-hidden="true"></span><p>Loading your orders…</p></div>';
+    }
+    return;
+  }
+  const groups = groupAccountOrders(accountOrders);
+  if (summary) {
+    summary.textContent = groups.length
+      ? `${groups.length} order${groups.length === 1 ? '' : 's'} · ${accountOrders.length} shipment${accountOrders.length === 1 ? '' : 's'}`
+      : 'You have not placed an order yet.';
+  }
+  if (!groups.length) {
+    container.innerHTML = accountEmptyHtml('📦', 'No orders yet', 'When you check out, every vendor shipment shows up here with its delivery details.', '<button type="button" class="btn btn-primary btn-sm" onclick="closeAccountDrawer();scrollToProducts()">Browse materials</button>');
+    return;
+  }
+
+  const openGroups = new Set();
+  const drafts = new Map();
+  container.querySelectorAll('.order-card[open]').forEach(card => {
+    if (card.dataset.group) openGroups.add(card.dataset.group);
+  });
+  container.querySelectorAll('.payment-proof-form').forEach(form => {
+    const groupId = form.dataset.groupId;
+    if (!groupId) return;
+    const draft = {};
+    ['reference', 'payerPhone', 'note'].forEach(name => {
+      const field = form.elements.namedItem(name);
+      if (field) draft[name] = field.value;
+    });
+    drafts.set(groupId, draft);
+  });
+
+  container.innerHTML = `<div class="order-list">${groups.map(accountOrderCardHtml).join('')}</div>`;
+
+  container.querySelectorAll('.order-card').forEach(card => {
+    if (card.dataset.group && openGroups.has(card.dataset.group)) card.open = true;
+  });
+  container.querySelectorAll('.payment-proof-form').forEach(form => {
+    const draft = drafts.get(form.dataset.groupId);
+    if (!draft) return;
+    ['reference', 'payerPhone', 'note'].forEach(name => {
+      const field = form.elements.namedItem(name);
+      if (field && draft[name] != null) field.value = draft[name];
+    });
+  });
+}
+
+function renderAccountDeliveries() {
+  const container = document.getElementById('accountDeliveries');
+  if (!container) return;
+  if (!isSignedInCustomer()) {
+    container.innerHTML = accountEmptyHtml('🔐', 'Sign in required', 'Your delivery details appear here once you are signed in.');
+    return;
+  }
+  if (!accountOrdersLoaded) {
+    container.innerHTML = accountOrdersError
+      ? accountEmptyHtml('⚠️', 'Deliveries unavailable', accountOrdersError)
+      : '<div class="account-loading" role="status"><span class="checkout-spinner" aria-hidden="true"></span><p>Loading your deliveries…</p></div>';
+    return;
+  }
+  const groups = groupAccountOrders(accountOrders);
+  if (!groups.length) {
+    container.innerHTML = accountEmptyHtml('🚚', 'No deliveries yet', 'Delivery addresses from your orders will be shown here.');
+    return;
+  }
+  container.innerHTML = groups.map(group => {
+    const first = group.orders[0] || {};
+    const delivery = accountAsObject(first.delivery);
+    const recipient = typeof first.customer === 'string'
+      ? first.customer
+      : (first.customer && first.customer.name) || currentUser?.name || '';
+    return `<article class="delivery-card">
+      <div class="delivery-card-head">
+        <div class="delivery-card-title">
+          <strong>Order #${esc(group.key)}</strong>
+          <span>${esc(accountFormatDate(group.date))}</span>
+        </div>
+        <span class="status-pill is-${accountStatusTone(group.status)}">${esc(group.label)}</span>
+      </div>
+      <dl class="delivery-details">
+        ${recipient ? `<div><dt>Recipient</dt><dd>${esc(recipient)}</dd></div>` : ''}
+        <div><dt>Address</dt><dd>${esc(delivery.address || 'Delivery address not recorded')}${delivery.region ? `, ${esc(delivery.region)}` : ''}</dd></div>
+        <div><dt>Phone</dt><dd>${esc(delivery.phone || 'Phone not recorded')}</dd></div>
+      </dl>
+      <ul class="delivery-shipments">
+        ${group.orders.map(order => `<li><span>${esc(accountVendorLabel(order.vendor_email))}</span>${accountStatusPill(order.status)}</li>`).join('')}
+      </ul>
+    </article>`;
+  }).join('');
+}
+
+async function loadAccountOrders({force = false, silent = false} = {}) {
+  if (!isSignedInCustomer()) return;
+  if (accountOrdersPromise) {
+    if (!force) return accountOrdersPromise;
+    try { await accountOrdersPromise; } catch { }
+  }
+  if (accountOrdersLoaded && !force) {
+    renderAccountOrders();
+    renderAccountDeliveries();
+    return;
+  }
+  if (!isSignedInCustomer()) return;
+  const customerId = currentUser.id;
+  const email = currentUser.email || '';
+  accountOrdersLoading = true;
+  accountOrdersError = '';
+  if (!accountOrdersLoaded) {
+    renderAccountOrders();
+    renderAccountDeliveries();
+  }
+
+  const run = (async () => {
+    try {
+      const orderSelect = 'id,group_id,vendor_count,customer,items,total,status,delivery,payment,date,vendor_email,customer_email';
+      const requests = [
+        _supabase.from('orders').select(orderSelect)
+          .eq('customer_id', customerId)
+          .order('date', {ascending: false})
+          .limit(200)
+      ];
+      if (email) {
+        requests.push(_supabase.from('orders').select(orderSelect)
+          .eq('customer_email', email)
+          .order('date', {ascending: false})
+          .limit(200));
+      }
+      requests.push(_supabase.from('products')
+        .select('vendor_email,vendor')
+        .eq('status', 'active')
+        .eq('deleted', false)
+        .limit(1000));
+
+      const results = await Promise.all(requests);
+      if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+
+      const orderResults = email ? results.slice(0, 2) : results.slice(0, 1);
+      const productsResult = results[results.length - 1];
+      if (orderResults.every(result => result.error)) {
+        throw new Error(orderResults[0].error.message || 'Your orders could not be loaded.');
+      }
+      if (orderResults.some(result => result.error)) {
+        showToast('Some order history could not be loaded. Showing what is available.', 'warning');
+      }
+
+      const merged = new Map();
+      orderResults.forEach(result => {
+        (result.data || []).forEach(order => merged.set(String(order.id), order));
+      });
+      accountOrders = Array.from(merged.values())
+        .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0));
+
+      accountVendorNames = {};
+      if (!productsResult.error) {
+        (productsResult.data || []).forEach(product => {
+          const key = lowerText(product.vendor_email);
+          if (key && product.vendor) accountVendorNames[key] = product.vendor;
+        });
+      }
+
+      accountOrdersLoaded = true;
+      accountOrdersError = '';
+      renderAccountOrders();
+      renderAccountDeliveries();
+    } catch (error) {
+      if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+      accountOrdersError = error?.message || 'Your orders could not be loaded.';
+      console.warn('Account orders load failed:', accountOrdersError);
+      if (!accountOrdersLoaded) {
+        renderAccountOrders();
+        const deliveries = document.getElementById('accountDeliveries');
+        if (deliveries) deliveries.innerHTML = accountEmptyHtml('⚠️', 'Orders unavailable', 'We could not load your deliveries right now.');
+      }
+      if (!silent) showToast('Could not load your orders. Please try again.', 'danger');
+    } finally {
+      accountOrdersLoading = false;
+      accountOrdersPromise = null;
+    }
+  })();
+  accountOrdersPromise = run;
+  return run;
+}
+
+function isAccountDrawerOpen() {
+  const overlay = document.getElementById('accountOverlay');
+  return Boolean(accountDrawerOpen && overlay && !overlay.hidden);
+}
+
+function switchAccountTab(tab, {focusTab = false} = {}) {
+  const nextTab = ACCOUNT_TABS.includes(tab) ? tab : 'orders';
+  accountActiveTab = nextTab;
+  const overlay = document.getElementById('accountOverlay');
+  if (!overlay) return;
+  overlay.querySelectorAll('[data-account-tab-button]').forEach(button => {
+    const active = button.dataset.accountTabButton === nextTab;
+    button.classList.toggle('is-active', active);
+    button.setAttribute('aria-selected', String(active));
+    button.tabIndex = active ? 0 : -1;
+    if (active && focusTab) button.focus({preventScroll: true});
+  });
+  overlay.querySelectorAll('[data-account-panel]').forEach(panel => {
+    panel.hidden = panel.dataset.accountPanel !== nextTab;
+  });
+  if (nextTab === 'orders') renderAccountOrders();
+  else if (nextTab === 'deliveries') renderAccountDeliveries();
+  else if (nextTab === 'wishlist') renderAccountWishlist();
+  else if (nextTab === 'profile') {
+    if (!accountProfileDirty) populateAccountProfile();
+    renderAccountStatus();
+  } else if (nextTab === 'location') {
+    syncAccountLocationPanel();
+  }
+}
+
+function openAccountDrawer(tab = 'orders') {
+  if (!currentUser) { openAuthModal('signin'); return; }
+  if (currentUser.role === 'admin') { window.location.href = '/admin'; return; }
+  if (currentUser.role === 'vendor') { window.location.href = '/vendor'; return; }
+  const overlay = document.getElementById('accountOverlay');
+  if (!overlay) return;
+  const nextTab = ACCOUNT_TABS.includes(tab) ? tab : 'orders';
+  if (!accountDrawerOpen || overlay.hidden) {
+    const active = document.activeElement;
+    lastAccountTrigger = active && active !== document.body && !overlay.contains(active) ? active : null;
+  }
+  closeMobileMenu();
+  closeUserMenu();
+  closeCart();
+  accountDrawerOpen = true;
+  overlay.hidden = false;
+  overlay.classList.add('is-open');
+  syncBodyScrollLock();
+  renderAccountStatus();
+  populateAccountProfile({force: !accountProfileDirty});
+  syncAccountLocationPanel();
+  switchAccountTab(nextTab);
+  const activeTab = overlay.querySelector(`[data-account-tab-button="${nextTab}"]`);
+  const focusTarget = activeTab || overlay.querySelector('.modal-close');
+  if (focusTarget) focusTarget.focus({preventScroll: true});
+
+  if (!isSignedInCustomer()) {
+    renderAccountOrders();
+    renderAccountDeliveries();
+  } else if (!accountOrdersLoaded) {
+    loadAccountOrders({silent: false});
+  } else if (!accountOrdersLoading) {
+    loadAccountOrders({force: true, silent: true});
+  }
+}
+
+function closeAccountDrawer({silent = false} = {}) {
+  const overlay = document.getElementById('accountOverlay');
+  const wasOpen = accountDrawerOpen || Boolean(overlay && !overlay.hidden);
+  if (overlay) {
+    overlay.classList.remove('is-open');
+    overlay.hidden = true;
+  }
+  accountDrawerOpen = false;
+  syncBodyScrollLock();
+  if (wasOpen && /^#account/.test(location.hash || '')) {
+    try { history.replaceState(null, '', location.pathname + location.search); } catch { }
+  }
+  if (wasOpen && !silent && lastAccountTrigger && lastAccountTrigger.isConnected && typeof lastAccountTrigger.focus === 'function') {
+    lastAccountTrigger.focus({preventScroll: true});
+  }
+  lastAccountTrigger = null;
+}
+
+function resetAccountState() {
+  if (accountRecheckTimer) {
+    clearTimeout(accountRecheckTimer);
+    accountRecheckTimer = null;
+  }
+  accountRecheckQueued = false;
+  accountOrders = [];
+  accountVendorNames = {};
+  accountOrdersLoaded = false;
+  accountOrdersLoading = false;
+  accountOrdersPromise = null;
+  accountOrdersError = '';
+  accountActiveTab = 'orders';
+  accountProfileDirty = false;
+  accountProfileSaveBusy = false;
+  closeAccountDrawer({silent: true});
+  unsubscribeWishlistRealtime();
+  ['accountProfileName', 'accountProfilePhone', 'accountProfileEmail'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.value = '';
+  });
+  const hint = document.getElementById('accountProfileDirtyHint');
+  if (hint) hint.hidden = true;
+  const notice = document.getElementById('accountSuspendedNotice');
+  if (notice) notice.hidden = true;
+  wishlist = readStoredList(WISHLIST_KEY).map(String);
+  updateWishlistUI();
+  renderWishlistDrawer();
+  renderAccountWishlist();
+}
+
+async function syncCustomerAccountState() {
+  if (!isSignedInCustomer()) return;
+  const customerId = currentUser.id;
+  accountOrders = [];
+  accountOrdersLoaded = false;
+  accountOrdersError = '';
+  accountOrdersLoading = false;
+  accountOrdersPromise = null;
+  renderAccountStatus();
+  populateAccountProfile({force: true});
+  syncLocationWithAccount();
+  if (accountDrawerOpen) {
+    renderAccountOrders();
+    renderAccountDeliveries();
+  }
+  await syncWishlistWithAccount();
+  if (!isSignedInCustomer() || currentUser.id !== customerId) return;
+  if (accountDrawerOpen) renderAccountWishlist();
+}
+
+function bindAccountEvents() {
+  const overlay = document.getElementById('accountOverlay');
+  if (overlay) {
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) {
+        closeAccountDrawer();
+        return;
+      }
+      const tabButton = event.target.closest('[data-account-tab-button]');
+      if (tabButton && overlay.contains(tabButton)) {
+        switchAccountTab(tabButton.dataset.accountTabButton);
+        return;
+      }
+      const action = event.target.closest('[data-account-action]');
+      if (action && overlay.contains(action)) {
+        if (action.dataset.accountAction === 'refresh-orders') {
+          loadAccountOrders({force: true, silent: false});
+        }
+      }
+    });
+    overlay.addEventListener('keydown', (event) => {
+      if (!event.target.closest || !event.target.closest('#accountTabs')) return;
+      if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const index = ACCOUNT_TABS.indexOf(accountActiveTab);
+      let nextIndex = index;
+      if (event.key === 'ArrowRight') nextIndex = (index + 1) % ACCOUNT_TABS.length;
+      else if (event.key === 'ArrowLeft') nextIndex = (index - 1 + ACCOUNT_TABS.length) % ACCOUNT_TABS.length;
+      else if (event.key === 'Home') nextIndex = 0;
+      else if (event.key === 'End') nextIndex = ACCOUNT_TABS.length - 1;
+      switchAccountTab(ACCOUNT_TABS[nextIndex], {focusTab: true});
+    });
+  }
+  const profileForm = document.getElementById('accountProfileForm');
+  if (profileForm) {
+    profileForm.addEventListener('submit', saveAccountProfile);
+    profileForm.addEventListener('input', handleAccountProfileInput);
+  }
+  const locationForm = document.getElementById('accountLocationForm');
+  if (locationForm) locationForm.addEventListener('submit', saveAccountLocation);
+
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (form && form.classList && form.classList.contains('payment-proof-form')) {
+      submitAccountPaymentReference(event, form);
+    }
+  });
+
+  document.addEventListener('click', (event) => {
+    if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest('a[href="/#account"], a[href="#account"], a[href="/customer"]');
+    if (!link) return;
+    if (isSignedInCustomer()) {
+      event.preventDefault();
+      openAccountDashboard('orders');
+    }
+  });
+}
+
+function handleAccountDeepLink() {
+  const hash = location.hash || '';
+  if (!/^#account(?=$|\/|\?)/.test(hash)) return;
+  const match = hash.match(/^#account\/(orders|profile|wishlist|deliveries|location)/);
+  const tab = match ? match[1] : 'orders';
+  if (isSignedInCustomer()) {
+    openAccountDrawer(tab);
+  } else if (!currentUser) {
+    openAuthModal('signin');
+  }
+}
+
+// ============ REALTIME SITE SYNC ============
+function scheduleSettingsRefresh(delay = 180) {
+  if (settingsRefreshTimer) clearTimeout(settingsRefreshTimer);
+  settingsRefreshTimer = setTimeout(() => {
+    settingsRefreshTimer = null;
+    refreshSiteSettings({silent: true}).catch(error => console.warn('Site settings refresh failed:', error?.message || error));
+  }, delay);
+}
+
+function scheduleStorefrontRefresh(delay = 300) {
+  if (storefrontRefreshTimer) clearTimeout(storefrontRefreshTimer);
+  storefrontRefreshTimer = setTimeout(() => {
+    storefrontRefreshTimer = null;
+    refreshStorefrontFromSync().catch(error => console.warn('Storefront refresh failed:', error?.message || error));
+  }, delay);
+}
+
+async function refreshStorefrontFromSync() {
+  if (storefrontRefreshPromise) {
+    storefrontRefreshQueued = true;
+    return storefrontRefreshPromise;
+  }
+  storefrontRefreshPromise = (async () => {
+    try {
+      await loadProducts();
+      loadPaymentMethods(true).catch(() => {});
+      if (accountDrawerOpen && isSignedInCustomer()) {
+        await loadAccountOrders({force: true, silent: true});
+      }
+    } finally {
+      storefrontRefreshPromise = null;
+      if (storefrontRefreshQueued) {
+        storefrontRefreshQueued = false;
+        scheduleStorefrontRefresh(150);
+      }
+    }
+  })();
+  return storefrontRefreshPromise;
+}
+
+function initStorefrontRealtime() {
+  if (storefrontRealtimeChannel) return;
+  if (typeof _supabase?.channel !== 'function') return;
+  try {
+    const unique = Math.random().toString(36).slice(2, 8);
+    const channel = _supabase.channel(`storefront-sync-${unique}`);
+    channel
+      .on('postgres_changes', {event: '*', schema: 'public', table: 'site_sync', filter: 'id=eq.1'}, () => {
+        scheduleSettingsRefresh();
+        scheduleStorefrontRefresh();
+        scheduleAccountRecheck();
+      })
+      .on('postgres_changes', {event: '*', schema: 'public', table: 'site_settings', filter: 'id=eq.1'}, () => {
+        scheduleSettingsRefresh();
+      })
+      .subscribe(status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn('Storefront realtime channel status:', status);
+        }
+      });
+    storefrontRealtimeChannel = channel;
+  } catch (error) {
+    console.warn('Storefront realtime subscription failed:', error?.message || error);
+  }
+}
+
+function scheduleAccountRecheck(delay = 250) {
+  if (accountRecheckTimer) clearTimeout(accountRecheckTimer);
+  accountRecheckTimer = setTimeout(() => {
+    accountRecheckTimer = null;
+    checkAccountStatus().catch(error => console.warn('Account re-check failed:', error?.message || error));
+  }, delay);
+}
+
+async function checkAccountStatus() {
+  if (!currentUser || demoMode) return;
+  if (accountRecheckInFlight) {
+    accountRecheckQueued = true;
+    return;
+  }
+  accountRecheckInFlight = true;
+  const activeId = currentUser.id;
+  const previous = currentUser;
+  try {
+    const {data: sessionData, error: sessionError} = await _supabase.auth.getSession();
+    if (sessionError) throw sessionError;
+    const authUser = sessionData?.session?.user;
+    if (!currentUser || currentUser.id !== activeId) return;
+    if (!authUser || authUser.id !== activeId) {
+      await handleAccountUnavailable('expired');
+      return;
+    }
+    const profile = await resolveUserProfile(authUser, {createIfMissing: false});
+    if (!currentUser || currentUser.id !== activeId) return;
+    if (!profile) {
+      await handleAccountUnavailable('deleted');
+      return;
+    }
+    if (profile.role !== previous.role) {
+      currentUser = profile;
+      saveSession(currentUser);
+      updateAuthUI();
+      unsubscribeWishlistRealtime();
+      accountOrders = [];
+      accountOrdersLoaded = false;
+      closeAccountDrawer({silent: true});
+      showToast('Your account access has changed. Please sign in again if needed.', 'info', 6000);
+      if (profile.role === 'admin') window.location.href = '/admin';
+      else if (profile.role === 'vendor') window.location.href = '/vendor';
+      return;
+    }
+    if (profile.suspended) {
+      const wasSuspended = Boolean(previous.suspended);
+      currentUser = {...previous, ...profile, suspended: true};
+      saveSession(currentUser);
+      if (accountDrawerOpen) {
+        renderAccountStatus();
+        if (accountOrdersLoaded) {
+          renderAccountOrders();
+          renderAccountDeliveries();
+        }
+      }
+      if (!wasSuspended) {
+        closeModal('checkoutModal');
+        showToast('Your account has been suspended. Please contact support.', 'danger', 7000);
+      }
+      return;
+    }
+    if (previous.suspended) {
+      currentUser = {...previous, ...profile, suspended: false};
+      saveSession(currentUser);
+      updateAuthUI();
+      if (accountDrawerOpen) {
+        renderAccountStatus();
+        populateAccountProfile({force: !accountProfileDirty});
+        if (accountOrdersLoaded) renderAccountOrders();
+      }
+      showToast('Your account has been restored. Welcome back!', 'success');
+      return;
+    }
+    if (profile.name !== previous.name || profile.phone !== previous.phone || profile.deliveryRegion !== previous.deliveryRegion) {
+      currentUser = {...previous, ...profile};
+      saveSession(currentUser);
+      updateAuthUI();
+      if (accountDrawerOpen) {
+        renderAccountStatus();
+        populateAccountProfile({force: !accountProfileDirty});
+      }
+      syncLocationWithAccount();
+    }
+  } catch (error) {
+    console.warn('Account re-check failed:', error?.message || error);
+  } finally {
+    accountRecheckInFlight = false;
+    if (accountRecheckQueued) {
+      accountRecheckQueued = false;
+      scheduleAccountRecheck(120);
+    }
+  }
+}
+
+async function handleAccountUnavailable(reason = 'deleted') {
+  closeModal('checkoutModal');
+  closeAccountDrawer({silent: true});
+  unsubscribeWishlistRealtime();
+  discardLocalSession();
+  resetAccountState();
+  if (reason === 'deleted') {
+    showToast('This account is no longer available. Please contact support if you need help.', 'danger', 7000);
+  } else if (reason === 'expired') {
+    showToast('Your session has ended. Please sign in again.', 'info', 6000);
+  }
 }
 
 function productBrand(product) {
@@ -2486,7 +4163,7 @@ function setCategoryPanel(open) {
   grid.hidden = !categoriesOpen;
   toggle.setAttribute('aria-expanded', String(categoriesOpen));
   const label = toggle.querySelector('.category-toggle-label');
-  if (label) label.textContent = categoriesOpen ? 'Hide categories' : 'Browse categories';
+  if (label) label.textContent = categoriesOpen ? 'Hide categories' : 'Show categories';
 }
 
 function toggleCategories() {
@@ -2916,7 +4593,12 @@ async function handleSignIn(e) {
     updateAuthUI();
     form.reset();
     showToast('Welcome back, ' + (currentUser.name || 'there').split(' ')[0] + '!');
-    openAccountDashboard();
+    if (currentUser.role === 'customer') {
+      await syncCustomerAccountState();
+      if (/^#account(?=$|\/|\?)/.test(location.hash)) handleAccountDeepLink();
+    } else {
+      openAccountDashboard();
+    }
     renderProducts();
     renderCategoryChips();
     initPush();
@@ -2925,6 +4607,10 @@ async function handleSignIn(e) {
 
 async function handleCustomerRegister(e) {
   e.preventDefault();
+  if (!customerRegistrationEnabled()) {
+    showToast('New customer registration is temporarily closed. Please sign in or contact support.', 'warning', 6000);
+    return;
+  }
   const form = e.target;
   const email = registrationValue(form, 'email').toLowerCase();
   const password = registrationValue(form, 'password', { trim: false });
@@ -2981,7 +4667,12 @@ async function handleCustomerRegister(e) {
     resetCustomerTypePicker();
     document.querySelectorAll('.file-preview').forEach(preview => { preview.innerHTML = ''; });
     showToast('Welcome, ' + currentUser.name.split(' ')[0] + '!');
-    openCustomerDashboard();
+    if (currentUser && currentUser.role === 'customer') {
+      await syncCustomerAccountState();
+      if (/^#account(?=$|\/|\?)/.test(location.hash)) handleAccountDeepLink();
+    } else {
+      openAccountDashboard('orders');
+    }
     renderProducts();
     renderCategoryChips();
     initPush();
@@ -2990,6 +4681,10 @@ async function handleCustomerRegister(e) {
 
 async function handleVendorRegister(e) {
   e.preventDefault();
+  if (!vendorRegistrationEnabled()) {
+    showToast('New supplier registration is temporarily closed. Please contact support for help.', 'warning', 6000);
+    return;
+  }
   const form = e.target;
   const email = registrationValue(form, 'email').toLowerCase();
   const password = registrationValue(form, 'password', { trim: false });
@@ -3128,7 +4823,7 @@ function initialsFor(name) {
 }
 
 function openCustomerDashboard() {
-  window.location.href = '/customer';
+  openAccountDashboard('orders');
 }
 
 function openVendorDashboard() {
@@ -3215,6 +4910,15 @@ function closeMobileMenu() {
 document.getElementById('mobileMenuBtn')?.addEventListener('click', () => {
   const navLinks = document.getElementById('navLinks');
   const btn = document.getElementById('mobileMenuBtn');
+  if (!navLinks) return;
+  const header = document.getElementById('header');
+  // The panel is absolutely anchored to the sticky header (top: 100%), so it
+  // follows the header across scroll states and visible announcement bars.
+  // Only cap its height to the space currently visible below the header.
+  const headerHeight = header ? header.offsetHeight : 60;
+  const headerTop = header ? Math.max(0, Math.round(header.getBoundingClientRect().top)) : 0;
+  const headerBottom = Math.max(0, headerHeight + headerTop);
+  navLinks.style.maxHeight = `calc(100dvh - ${headerBottom}px)`;
   const isOpen = navLinks.classList.toggle('open');
   btn.setAttribute('aria-expanded', String(isOpen));
   document.body.classList.toggle('menu-open', isOpen);
@@ -3273,27 +4977,27 @@ document.addEventListener('DOMContentLoaded', () => {
   loadWishlist();
   loadRecentlyViewed();
   populateFilterLocations();
-  setCategoryPanel(true);
+  setCategoryPanel(false);
 
-  try {
-    const savedLocation = localStorage.getItem(LOCATION_KEY);
-    if (savedLocation) currentLocation = savedLocation;
-  } catch { }
+  const storedLocation = readStoredLocation();
+  if (storedLocation) currentLocation = storedLocation;
+  updateLocationDisplays();
 
-  const headerLocation = document.getElementById('location-text');
-  if (headerLocation) headerLocation.textContent = currentLocation;
-  const mobileLocation = document.getElementById('mobileLocationName');
-  if (mobileLocation) mobileLocation.textContent = currentLocation;
   const headerSearch = document.getElementById('headerSearch');
   if (headerSearch) headerSearch.value = parseProductFilters().search;
 
   loadSession();
   updateAuthUI();
-  restoreSession();
+  bindAccountEvents();
+  applySiteSettings();
+  refreshSiteSettings({silent: true});
+  initStorefrontRealtime();
+  restoreSession().then(handleAccountDeepLink);
 
   document.addEventListener('click', (event) => {
     if (!categoriesOpen) return;
     if (event.target.closest('#categories')) return;
+    if (event.target.closest('#categoryToggle')) return;
     setCategoryPanel(false);
   });
 
@@ -3316,6 +5020,7 @@ document.addEventListener('DOMContentLoaded', () => {
   window.addEventListener('hashchange', () => {
     applyProductFilters();
     handleSupplierHash();
+    handleAccountDeepLink();
   });
 
   document.getElementById('locationBtn')?.addEventListener('click', () => openModal('locationModal'));

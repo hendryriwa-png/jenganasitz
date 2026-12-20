@@ -12,6 +12,18 @@
   const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Indwc3BveGlseHpkamJqZHp6aWNpIiwicm9sZSI6ImFub24iLCJpYXQiOjE3ODk0NzkxNTEsImV4cCI6MjEwNTA1NTE1MX0.2GMLPDw_tTEZIob_LjZ040FHcgJMr9r0HmVWwztrBis';
   const CACHE_KEY = 'jenganasi_user';
 
+  const DEFAULT_SETTINGS = {
+    site_name: 'JengaNasi',
+    tagline: 'Build smarter. Buy better.',
+    support_email: 'info@jenganasi.co.tz',
+    support_phone: '+255 684 595 822',
+    default_location: 'Dar es Salaam',
+    announcement_active: false,
+    announcement_text: '',
+    customer_registration_enabled: true,
+    vendor_registration_enabled: true
+  };
+
   const ROLE_META = {
     admin: {
       label: 'Administrator',
@@ -106,6 +118,8 @@
     ready: false,
     booted: false,
     onReady: null,
+    onSync: null,
+    gateStatus: null,
     lastFocused: null
   };
 
@@ -711,6 +725,7 @@
       };
     } else if (role === 'customer') {
       profile.phone = record.phone || metadata.phone || '';
+      profile.deliveryRegion = record.delivery_region || metadata.deliveryRegion || '';
       profile.nationalId = record.national_id || metadata.nationalId || '';
       profile.tin = record.tin || metadata.tin || '';
       profile.paymentAccount = record.payment_account || metadata.paymentAccount || '';
@@ -885,8 +900,18 @@
 
     function showView(name, options) {
       const requested = String(name || 'overview').split('?')[0];
-      const target = panels.find(panel => panel.dataset.viewPanel === requested) || panels[0];
+      let target = panels.find(panel => panel.dataset.viewPanel === requested);
+      // Views whose navigation entry is hidden for the current role (for
+      // example admin-only Settings for sub-administrators) cannot be shown.
+      if (target) {
+        const targetNav = $(`.nav-item[data-view="${target.dataset.viewPanel}"]`);
+        if (targetNav && targetNav.hidden) target = null;
+      }
+      if (!target) target = panels[0];
       const viewName = target.dataset.viewPanel;
+      if (requested !== viewName && location.hash === `#${requested}` && global.history && typeof global.history.replaceState === 'function') {
+        try { global.history.replaceState(null, '', `#${viewName}`); } catch (error) { /* ignore */ }
+      }
       panels.forEach(panel => panel.classList.toggle('active', panel === target));
       $$('.nav-item[data-view]').forEach(link => {
         const active = link.dataset.view === viewName;
@@ -973,6 +998,186 @@
     saveCachedUser(state.user);
     applyIdentity(state.user);
     return state.user;
+  }
+
+  /* ---------- Site-wide settings + realtime sync ---------- */
+
+  function normalizeSiteSettings(row) {
+    const record = row && typeof row === 'object' ? row : {};
+    const text = (value, fallback) => {
+      const next = value == null ? '' : String(value).trim();
+      return next || fallback;
+    };
+    return {
+      site_name: text(record.site_name, DEFAULT_SETTINGS.site_name),
+      tagline: record.tagline == null ? DEFAULT_SETTINGS.tagline : String(record.tagline),
+      support_email: text(record.support_email, DEFAULT_SETTINGS.support_email),
+      support_phone: text(record.support_phone, DEFAULT_SETTINGS.support_phone),
+      default_location: text(record.default_location, DEFAULT_SETTINGS.default_location),
+      announcement_active: record.announcement_active === true || record.announcement_active === 'true',
+      announcement_text: record.announcement_text == null ? '' : String(record.announcement_text),
+      customer_registration_enabled: !(record.customer_registration_enabled === false || record.customer_registration_enabled === 'false'),
+      vendor_registration_enabled: !(record.vendor_registration_enabled === false || record.vendor_registration_enabled === 'false'),
+      updated_at: record.updated_at || null,
+      updated_by: record.updated_by || null
+    };
+  }
+
+  async function fetchSiteSettings() {
+    if (!client) return normalizeSiteSettings(null);
+    try {
+      const { data, error } = await client
+        .from('site_settings')
+        .select('id,site_name,tagline,support_email,support_phone,default_location,announcement_active,announcement_text,customer_registration_enabled,vendor_registration_enabled,updated_at,updated_by')
+        .eq('id', 1)
+        .maybeSingle();
+      if (error) throw error;
+      return normalizeSiteSettings(data);
+    } catch (error) {
+      console.warn('Site settings could not be loaded:', error && error.message ? error.message : error);
+      return normalizeSiteSettings(null);
+    }
+  }
+
+  function subscribePostgresChanges(channelPrefix, specs, onChange) {
+    if (!client) return function noop() {};
+    try {
+      const unique = Math.random().toString(36).slice(2, 10);
+      let channel = client.channel(`${channelPrefix}-${unique}`);
+      (Array.isArray(specs) ? specs : [specs]).forEach(spec => {
+        channel = channel.on('postgres_changes', spec, payload => {
+          try {
+            onChange(payload);
+          } catch (error) {
+            console.warn('Realtime handler failed:', error);
+          }
+        });
+      });
+      channel.subscribe(status => {
+        if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          console.warn(`Realtime channel ${channelPrefix} status: ${status}`);
+        }
+      });
+      return function unsubscribe() {
+        try {
+          client.removeChannel(channel);
+        } catch (error) {
+          /* ignore */
+        }
+      };
+    } catch (error) {
+      console.warn('Realtime subscription failed:', error && error.message ? error.message : error);
+      return function noop() {};
+    }
+  }
+
+  function subscribeSiteSync(handler, delay) {
+    if (typeof handler !== 'function') return function noop() {};
+    const emit = debounce(() => {
+      Promise.resolve()
+        .then(handler)
+        .catch(error => console.warn('Site sync handler failed:', error));
+    }, delay == null ? 220 : delay);
+    return subscribePostgresChanges('jn-site-sync', {
+      event: '*', schema: 'public', table: 'site_sync'
+    }, emit);
+  }
+
+  function subscribeSiteSettings(handler, delay) {
+    if (typeof handler !== 'function') return function noop() {};
+    const emit = debounce(() => {
+      Promise.resolve()
+        .then(handler)
+        .catch(error => console.warn('Site settings handler failed:', error));
+    }, delay == null ? 160 : delay);
+    return subscribePostgresChanges('jn-site-settings', {
+      event: '*', schema: 'public', table: 'site_settings'
+    }, emit);
+  }
+
+  function subscribeWishlists(customerId, handler, delay) {
+    if (!customerId || typeof handler !== 'function') return function noop() {};
+    const emit = debounce(() => {
+      Promise.resolve()
+        .then(handler)
+        .catch(error => console.warn('Wishlist handler failed:', error));
+    }, delay == null ? 180 : delay);
+    return subscribePostgresChanges('jn-wishlists', {
+      event: '*',
+      schema: 'public',
+      table: 'wishlists',
+      filter: `customer_id=eq.${customerId}`
+    }, emit);
+  }
+
+  let accountRecheckTimer = null;
+  let accountRecheckRunning = false;
+
+  function scheduleAccountRecheck(delay) {
+    if (accountRecheckTimer) clearTimeout(accountRecheckTimer);
+    accountRecheckTimer = setTimeout(() => {
+      accountRecheckTimer = null;
+      recheckAccount().catch(error => {
+        console.warn('Account re-check failed:', error && error.message ? error.message : error);
+      });
+    }, delay == null ? 180 : delay);
+  }
+
+  async function recheckAccount() {
+    if (!client || accountRecheckRunning) return;
+    accountRecheckRunning = true;
+    try {
+      const { data, error } = await client.auth.getSession();
+      if (error) throw error;
+      const session = data && data.session;
+      if (!session || !session.user) return;
+
+      const profile = await resolveProfile(session.user);
+      if (!profile) {
+        if (state.ready || state.gateStatus) {
+          state.ready = false;
+          state.user = null;
+          state.gateStatus = 'missing';
+          clearCachedUser();
+          showSignIn('This account is no longer available. Contact support if you need help.');
+        }
+        return;
+      }
+
+      saveCachedUser(profile);
+      if (profile.suspended) {
+        if (state.ready || state.gateStatus !== 'suspended') {
+          state.ready = false;
+          state.user = profile;
+          state.gateStatus = 'suspended';
+          renderSuspended(profile);
+        }
+        return;
+      }
+      if (profile.role !== state.role) {
+        state.ready = false;
+        state.user = profile;
+        state.gateStatus = 'denied';
+        renderAccessDenied(profile);
+        return;
+      }
+
+      if (!state.ready) {
+        // The dashboard was blocked (suspended/denied) and access has been restored.
+        if (state.gateStatus === 'suspended' || state.gateStatus === 'denied' || state.gateStatus === 'missing') {
+          window.location.reload();
+        }
+        return;
+      }
+
+      state.user = profile;
+      applyIdentity(profile);
+      if (typeof state.onSync === 'function') {
+        await Promise.resolve(state.onSync(profile));
+      }
+    } finally {
+      accountRecheckRunning = false;
+    }
   }
 
   /* ---------- Auth gate ---------- */
@@ -1145,6 +1350,7 @@
   }
 
   function renderAccessDenied(profile) {
+    state.gateStatus = 'denied';
     const expected = ROLE_META[state.role];
     const actual = ROLE_META[profile.role] || ROLE_META.customer;
     setGateRoot(gateShell(`<div class="gate-card">
@@ -1162,6 +1368,7 @@
   }
 
   function renderSuspended(profile) {
+    state.gateStatus = 'suspended';
     setGateRoot(gateShell(`<div class="gate-card">
       <div class="gate-card-head">
         <span class="gate-kicker">Account suspended</span>
@@ -1178,6 +1385,7 @@
   }
 
   function renderNoProfile(user) {
+    state.gateStatus = 'missing';
     const metadata = (user && user.user_metadata) || {};
     const name = metadata.name || (user && user.email ? user.email.split('@')[0] : 'Account');
     setGateRoot(gateShell(`<div class="gate-card">
@@ -1219,6 +1427,7 @@
   function enterDashboard(profile) {
     state.user = profile;
     state.ready = true;
+    state.gateStatus = null;
     saveCachedUser(profile);
     applyIdentity(profile);
     const root = document.getElementById('gateRoot');
@@ -1379,6 +1588,7 @@
     const settings = options || {};
     state.role = settings.role || (document.body && document.body.dataset.dashboardRole);
     state.onReady = settings.onReady || null;
+    state.onSync = settings.onSync || null;
     if (!ROLE_META[state.role]) {
       console.error('Unknown dashboard role:', state.role);
       showFatal('This dashboard is not configured correctly.');
@@ -1388,6 +1598,7 @@
     initShell();
     bindGlobalEvents();
     unlockScrollIfIdle();
+    subscribeSiteSync(scheduleAccountRecheck, 200);
     checkSession();
   }
 
@@ -1433,6 +1644,15 @@
     debounce,
     withTimeout,
     friendlyAuthError,
+    DEFAULT_SETTINGS,
+    normalizeSiteSettings,
+    fetchSiteSettings,
+    subscribePostgresChanges,
+    subscribeSiteSync,
+    subscribeSiteSettings,
+    subscribeWishlists,
+    scheduleAccountRecheck,
+    recheckAccount,
     toast,
     showLoading,
     hideLoading,

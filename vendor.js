@@ -15,7 +15,7 @@
     storePhotoFile: null
   };
 
-  JN.boot({ role: 'vendor', onReady: init });
+  JN.boot({ role: 'vendor', onReady: init, onSync: () => loadData({ silent: true }) });
 
   async function init(profile) {
     state.profile = profile;
